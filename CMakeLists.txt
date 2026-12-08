@@ -53,6 +53,10 @@ enable_testing()
 file(GLOB UNIT_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 add_executable(unit_tests ${UNIT_TEST_SOURCES})
 target_link_libraries(unit_tests PRIVATE cafe_core)
+# Stands in for curl in the SMTP test (tests/fake_curl/fake_curl.cpp).
+add_executable(fake_curl tests/fake_curl/fake_curl.cpp)
+add_dependencies(unit_tests fake_curl)
+target_compile_definitions(unit_tests PRIVATE FAKE_CURL="$<TARGET_FILE:fake_curl>")
 add_test(NAME unit_tests COMMAND unit_tests)
 
 add_test(NAME no_stl_guard
