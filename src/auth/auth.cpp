@@ -26,7 +26,7 @@ const char* authMessage(AuthResult r) {
                    "If someone else registered your email, simply register again.";
         case AuthResult::CodeExpired: return "The verification code has expired. Please register again to get a new code.";
         case AuthResult::BadCredentials: return "Wrong login or password.";
-        case AuthResult::Locked: return "Too many failed attempts. The account is locked for a short time.";
+        case AuthResult::Locked: return "Too many failed attempts. Please wait a little and try again.";
         case AuthResult::NotVerified: return "Please verify your email first.";
         case AuthResult::InvalidInput: return "Invalid input.";
         case AuthResult::CryptoError: return "Internal error.";
@@ -50,6 +50,7 @@ void authInit(AuthState& a, Clock* clock, const AuthConfig& cfg) {
     a.sessions.count = 0;
     a.cfg = cfg;
     a.clock = clock;
+    ttInit(a.throttle, THROTTLE_ENTRIES);
     cryptoInit();
 }
 
@@ -68,6 +69,7 @@ void authFree(AuthState& a) {
     ulClear(a.users);
     uniClear(a.uni);
     clearSessions(a.sessions);
+    ttFree(a.throttle);
 }
 
 // The checks registerStart makes before it hashes anything.
@@ -188,27 +190,46 @@ static const std::string& dummyHash() {
     return h;
 }
 
+// Waits for the three kinds of throttle entry (see auth.h).
+static long long pairWait(const AuthState& a, int failures) {
+    return backoffSeconds(failures, a.cfg.lockoutFailures, (long long)a.cfg.lockoutMinutes * 60);
+}
+static long long addressWait(const AuthState& a, int failures) {
+    return backoffSeconds(failures, ADDRESS_FREE_FACTOR * a.cfg.lockoutFailures, (long long)a.cfg.lockoutMinutes * 60);
+}
+static long long accountWait(const AuthState& a, int failures) {
+    return backoffSeconds(failures, ACCOUNT_FREE_FACTOR * a.cfg.lockoutFailures, ACCOUNT_MAX_WAIT_SECONDS);
+}
+
 AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::string& password, bool staffPortal,
-                      LoginTicket& t) {
+                      LoginTicket& t, const std::string& ip) {
     t.login.clear();
     t.hash = dummyHash();
+    t.ipKey.clear();
+    t.pairKey.clear();
     if (loginIn.empty() || loginIn.size() > (size_t)MAX_EMAIL_LEN || password.size() > (size_t)MAX_PASSWORD_LEN)
         return AuthResult::BadCredentials;
-    User* u = ulFind(a.users, toLower(loginIn));
-    if (u == nullptr || (u->role == Role::Staff) != staffPortal) return AuthResult::Ok;  // dummy check, then refused
-
+    const std::string name = toLower(loginIn);
     time_t now = a.clock->now();
-    if (now < u->lockedUntil) return AuthResult::Locked;
-    // Counted as a failure before the check: guesses sent at the same time cannot
-    // all be checked before the first one is counted. A right password resets it.
-    // Enough guesses still being checked locks the account for the usual time, so
-    // it unlocks even if those checks never finish.
-    if (u->failedLogins >= a.cfg.lockoutFailures) {
-        u->failedLogins = 0;
-        u->lockedUntil = now + (time_t)a.cfg.lockoutMinutes * 60;
+    ThrottleEntry* byAddress = ttGet(a.throttle, "ip " + ip, now);
+    ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + ip, now);
+    User* u = ulFind(a.users, name);
+    if (u != nullptr && (u->role == Role::Staff) != staffPortal) u = nullptr;  // dummy check, then refused
+    if (now < byAddress->until || now < byPair->until || (u != nullptr && now < u->lockedUntil))
         return AuthResult::Locked;
-    }
+
+    // Counted as a failure before the check: guesses sent at the same time cannot
+    // all be checked before the first one is counted. A right password takes it back.
+    // Unknown names are counted too, so the replies do not tell which names exist.
+    byAddress->failures++;
+    byAddress->until = now + (time_t)addressWait(a, byAddress->failures);
+    byPair->failures++;
+    byPair->until = now + (time_t)pairWait(a, byPair->failures);
+    t.ipKey = byAddress->key;
+    t.pairKey = byPair->key;
+    if (u == nullptr) return AuthResult::Ok;
     u->failedLogins++;
+    u->lockedUntil = now + (time_t)accountWait(a, u->failedLogins);
     t.login = u->login;
     t.hash = u->passwordHash;
     return AuthResult::Ok;
@@ -219,21 +240,17 @@ AuthResult loginFinish(AuthState& a, const LoginTicket& t, bool passwordOk, std:
     if (t.login.empty()) return AuthResult::BadCredentials;
     // Found again by name: the account may have changed while the lock was free.
     User* u = ulFind(a.users, t.login);
-    if (u == nullptr || u->passwordHash != t.hash) return AuthResult::BadCredentials;
+    if (u == nullptr || u->passwordHash != t.hash || !passwordOk) return AuthResult::BadCredentials;
 
-    time_t now = a.clock->now();
-    if (!passwordOk) {
-        if (u->failedLogins >= a.cfg.lockoutFailures) {
-            u->failedLogins = 0;
-            u->lockedUntil = now + (time_t)a.cfg.lockoutMinutes * 60;
-            return AuthResult::Locked;
-        }
-        return AuthResult::BadCredentials;
-    }
-    if (now < u->lockedUntil) return AuthResult::Locked;  // other guesses locked it meanwhile
+    // The right password: this attempt was not a failure after all.
+    ttRemove(a.throttle, t.pairKey);
+    ThrottleEntry* byAddress = ttFind(a.throttle, t.ipKey);
+    if (byAddress != nullptr && byAddress->failures > 0) byAddress->failures--;
     u->failedLogins = 0;
+    u->lockedUntil = 0;
     if (!u->verified) return AuthResult::NotVerified;
 
+    time_t now = a.clock->now();
     Session* s = new Session;
     s->token = randomToken(32);
     s->login = u->login;
@@ -249,10 +266,10 @@ AuthResult loginFinish(AuthState& a, const LoginTicket& t, bool passwordOk, std:
 
 // The one-call form (tests and tools); the server uses the three steps above.
 AuthResult login(AuthState& a, const std::string& loginIn, const std::string& password, bool staffPortal,
-                 std::string& tokenOut) {
+                 std::string& tokenOut, const std::string& ip) {
     tokenOut.clear();
     LoginTicket t;
-    AuthResult r = loginBegin(a, loginIn, password, staffPortal, t);
+    AuthResult r = loginBegin(a, loginIn, password, staffPortal, t, ip);
     if (r != AuthResult::Ok) return r;
     return loginFinish(a, t, verifyPassword(t.hash, password), tokenOut);
 }
@@ -340,17 +357,15 @@ AuthResult changePassword(AuthState& a, const std::string& loginName, const std:
     User* u = ulFind(a.users, loginName);
     if (u == nullptr || current.size() > (size_t)MAX_PASSWORD_LEN) return AuthResult::BadCredentials;
     time_t now = a.clock->now();
-    if (now < u->lockedUntil) return AuthResult::Locked;
+    // Only someone signed in as this account gets here, so its own entry is enough.
+    ThrottleEntry* e = ttGet(a.throttle, "password " + loginName, now);
+    if (now < e->until) return AuthResult::Locked;
     if (!verifyPassword(u->passwordHash, current)) {
-        u->failedLogins++;
-        if (u->failedLogins >= a.cfg.lockoutFailures) {
-            u->failedLogins = 0;
-            u->lockedUntil = now + (time_t)a.cfg.lockoutMinutes * 60;
-            return AuthResult::Locked;
-        }
+        e->failures++;
+        e->until = now + (time_t)pairWait(a, e->failures);
         return AuthResult::BadCredentials;
     }
-    u->failedLogins = 0;
+    ttRemove(a.throttle, "password " + loginName);
     if (!validPassword(next) || next == current) return AuthResult::WeakPassword;
     std::string hash = hashPassword(next);
     if (hash.empty()) return AuthResult::CryptoError;

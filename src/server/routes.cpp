@@ -28,6 +28,7 @@ static std::string imageUrl(const MenuItem& m) {
     if (m.category == "Soft drinks") return "/img/demo/can.svg";
     return "/img/demo/bottle.svg";
 }
+#include <chrono>
 #include <cstdlib>
 #include <condition_variable>
 #include <functional>
@@ -136,6 +137,41 @@ struct HashSlot {
 
 static void busyReply(Response& res) {
     reply(res, 503, jsonError("The server is busy checking passwords. Try again in a moment."));
+}
+
+// The address a request came from. Behind the HTTPS proxy (--behind-https) every
+// request arrives from the proxy on this computer, so the address the proxy adds
+// last to X-Forwarded-For is used instead; anything earlier in that header was
+// written by the client and is not trusted.
+static std::string clientAddress(const AppState& app, const Request& req) {
+    bool fromThisComputer = req.remote_addr == "127.0.0.1" || req.remote_addr == "::1";
+    if (!app.secureCookies || !fromThisComputer || !req.has_header("X-Forwarded-For")) return req.remote_addr;
+    std::string all = req.get_header_value("X-Forwarded-For");
+    size_t comma = all.rfind(',');
+    std::string last = comma == std::string::npos ? all : all.substr(comma + 1);
+    size_t b = last.find_first_not_of(' '), e = last.find_last_not_of(' ');
+    return b == std::string::npos ? req.remote_addr : last.substr(b, e - b + 1);
+}
+
+// Each address may start FLOOD_BURST password checks at once and FLOOD_PER_SECOND
+// more each second; past that it is refused (429) before it can take a hash slot,
+// so one address cannot keep the hashing queue full for everyone else.
+static const int FLOOD_ADDRESSES = 4096;
+static const double FLOOD_BURST = 30, FLOOD_PER_SECOND = 2;
+static std::mutex g_floodMu;
+static BucketTable g_flood;
+
+static bool floodAllowed(const AppState& app, const Request& req) {
+    long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+    std::lock_guard<std::mutex> lock(g_floodMu);
+    if (g_flood.slots == nullptr) btInit(g_flood, FLOOD_ADDRESSES, FLOOD_BURST, FLOOD_PER_SECOND);
+    return btTake(g_flood, clientAddress(app, req), nowMs);
+}
+
+static void floodReply(Response& res) {
+    reply(res, 429, jsonError("Too many requests from your network. Please wait a minute and try again."));
 }
 
 static std::string param(const Request& req, const char* name) {
@@ -254,6 +290,7 @@ static void routeAuth(httplib::Server& svr, AppState& app) {
 
     svr.Post("/api/register", [&](const Request& req, Response& res) {
         const std::string email = param(req, "email"), id = param(req, "id"), pw = param(req, "password");
+        if (!floodAllowed(app, req)) return floodReply(res);
         HashSlot slot;
         if (!slot.entered) return busyReply(res);
         bool checked = false;
@@ -296,12 +333,13 @@ static void routeAuth(httplib::Server& svr, AppState& app) {
 
     auto doLogin = [&](const Request& req, Response& res, bool staffPortal) {
         const std::string login = param(req, staffPortal ? "login" : "email"), password = param(req, "password");
+        if (!floodAllowed(app, req)) return floodReply(res);
         HashSlot slot;
         if (!slot.entered) return busyReply(res);
         LoginTicket t;
         bool begun = false;
         handle(app, req, res, Access::Public, [&](Ctx& c) {
-            AuthResult r = loginBegin(c.app.auth, login, password, staffPortal, t);
+            AuthResult r = loginBegin(c.app.auth, login, password, staffPortal, t, clientAddress(c.app, c.req));
             c.changed = true;  // failed-login counters
             if (r != AuthResult::Ok) fail(c, httpStatus(r), authMessage(r));
             else begun = true;

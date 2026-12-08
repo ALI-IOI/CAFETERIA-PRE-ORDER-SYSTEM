@@ -599,8 +599,8 @@ static int realMain(int argc, char** argv) {
         lastBody = body(r);
     }
     r = attacker.post("/api/login", {{"email", "ali@uni.example"}, {"password", PW}});
-    check(lastStatus == 423 && status(r) == 423 && has(body(r), "locked"),
-          "12.9 wrong passwords lock the account", lastBody);
+    check(lastStatus == 401 && status(r) == 423 && has(body(r), "wait"),
+          "12.9 wrong passwords make that address wait, even with the right password", lastBody + " / " + body(r));
 
     // ---- settings changed by staff -------------------------------------------------------------
     r = staff.post("/api/staff/settings", {{"key", "cutoff"}, {"value", "18:00"}});
@@ -680,7 +680,7 @@ static int realMain(int argc, char** argv) {
               "hardening: an 11th login signs out the oldest session, never refuses",
               std::to_string(status(oldest.get("/api/me"))));
 
-        // six wrong passwords at once: the lockout still holds and other requests keep moving
+        // six wrong passwords at once: the throttle still holds and other requests keep moving
         std::atomic<int> lockedReplies(0);
         std::thread guesses[6];
         for (auto& g : guesses)
@@ -698,7 +698,7 @@ static int realMain(int argc, char** argv) {
         for (auto& g : guesses) g.join();
         Browser after;
         auto locked = after.post("/api/login", {{"email", s13}, {"password", PW}});
-        check(lockedReplies >= 1 && status(locked) == 423, "hardening: parallel wrong passwords still lock the account",
+        check(lockedReplies >= 1 && status(locked) == 423, "hardening: parallel wrong passwords still hit the throttle",
               std::to_string(lockedReplies.load()) + " / " + body(locked));
         check(worstMs < 150, "hardening: other requests are served while passwords are checked",
               "slowest " + std::to_string(worstMs) + " ms");

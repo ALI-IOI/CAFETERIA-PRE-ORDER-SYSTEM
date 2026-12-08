@@ -151,16 +151,15 @@ TEST(login_success_creates_session) {
     CHECK_EQ(s->role, Role::Student);
 }
 
-TEST(lockout_after_5_failures_then_unlock_after_15min) {
+TEST(five_failures_make_the_same_address_wait) {
     AuthFixture f;
     f.registerAndVerify("orpheus@uni.example", "1000000000000030", "studentpass1");
     std::string token;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         CHECK_EQ(login(f.auth, "orpheus@uni.example", "wrongpass", false, token), AuthResult::BadCredentials);
-    CHECK_EQ(login(f.auth, "orpheus@uni.example", "wrongpass", false, token), AuthResult::Locked);
-    // even the right password is refused while locked
+    // even the right password waits, from this address
     CHECK_EQ(login(f.auth, "orpheus@uni.example", "studentpass1", false, token), AuthResult::Locked);
-    f.clock.advanceMinutes(15);
+    f.clock.t += 2;
     CHECK_EQ(login(f.auth, "orpheus@uni.example", "studentpass1", false, token), AuthResult::Ok);
 }
 
@@ -313,16 +312,17 @@ TEST(change_password_success_signs_out_other_sessions) {
     CHECK_EQ(login(f.auth, "orpheus@uni.example", "brand-new-pass", false, t), AuthResult::Ok);
 }
 
-TEST(change_password_wrong_current_counts_toward_lockout) {
+TEST(change_password_wrong_current_makes_the_next_try_wait) {
     AuthFixture f;
     f.registerAndVerify("orpheus@uni.example", "1000000000000030", "studentpass1");
     std::string tok;
     login(f.auth, "orpheus@uni.example", "studentpass1", false, tok);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         CHECK_EQ(changePassword(f.auth, "orpheus@uni.example", "guess-" + std::to_string(i), "newpassword1", tok),
                  AuthResult::BadCredentials);
-    CHECK_EQ(changePassword(f.auth, "orpheus@uni.example", "guess-5", "newpassword1", tok), AuthResult::Locked);
     CHECK_EQ(changePassword(f.auth, "orpheus@uni.example", "studentpass1", "newpassword1", tok), AuthResult::Locked);
+    f.clock.t += 2;
+    CHECK_EQ(changePassword(f.auth, "orpheus@uni.example", "studentpass1", "newpassword1", tok), AuthResult::Ok);
 }
 
 TEST(change_password_weak_new_refused) {
@@ -336,7 +336,7 @@ TEST(change_password_weak_new_refused) {
     CHECK_EQ(login(f.auth, "orpheus@uni.example", "studentpass1", false, t), AuthResult::Ok);  // unchanged
 }
 
-TEST(guesses_checked_at_once_still_hit_the_lockout) {
+TEST(guesses_checked_at_once_still_hit_the_throttle) {
     AuthFixture f;
     f.registerAndVerify("orpheus@uni.example", "1000000000000030", "studentpass1");
     LoginTicket t[5];
@@ -345,9 +345,7 @@ TEST(guesses_checked_at_once_still_hit_the_lockout) {
     LoginTicket sixth;
     CHECK_EQ(loginBegin(f.auth, "orpheus@uni.example", "studentpass1", false, sixth), AuthResult::Locked);
     std::string token;
-    AuthResult last = AuthResult::Ok;
-    for (auto& ticket : t) last = loginFinish(f.auth, ticket, false, token);
-    CHECK(last == AuthResult::Locked || ulFind(f.auth.users, "orpheus@uni.example")->lockedUntil > f.clock.now());
+    for (auto& ticket : t) CHECK_EQ(loginFinish(f.auth, ticket, false, token), AuthResult::BadCredentials);
     CHECK_EQ(login(f.auth, "orpheus@uni.example", "studentpass1", false, token), AuthResult::Locked);
 }
 
@@ -362,7 +360,7 @@ TEST(password_changed_during_the_check_refuses_the_login) {
     CHECK(token.empty());
 }
 
-TEST(guesses_that_never_finish_still_unlock_after_the_lockout) {
+TEST(guesses_that_never_finish_still_stop_making_people_wait) {
     AuthFixture f;
     f.registerAndVerify("orpheus@uni.example", "1000000000000030", "studentpass1");
     LoginTicket t[5];
