@@ -1,4 +1,5 @@
 #include "email/mailer.h"
+#include "auth/validation.h"
 #include "storage/file_util.h"
 #include <cstdio>
 #include <fstream>
@@ -288,7 +289,7 @@ int mailerRetryDue(Mailer& m) {
                 if (!sent[k]) {
                     logGivenUp(m, it);
                     std::fprintf(stderr, "EMAIL GIVEN UP after %d attempts: %s to %s\n", it->attempts,
-                                 notifTypeName(it->type), it->to.c_str());
+                                 notifTypeName(it->type), redactEmail(it->to).c_str());
                 }
                 rqRemove(m.retry, it);
                 delete it;

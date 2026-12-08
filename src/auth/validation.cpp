@@ -41,6 +41,11 @@ std::string emailDomain(const std::string& email) {
     return at == std::string::npos ? "" : toLower(email.substr(at + 1));
 }
 
+std::string redactEmail(const std::string& email) {
+    if (!validEmail(email)) return "***";
+    return email.substr(0, 1) + "***@" + emailDomain(email);
+}
+
 bool validUniversityId(const std::string& s) {
     if ((int)s.size() < MIN_UNI_ID_LEN || (int)s.size() > MAX_UNI_ID_LEN) return false;
     for (char c : s) {

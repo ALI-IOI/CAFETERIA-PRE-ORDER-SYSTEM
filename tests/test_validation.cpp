@@ -69,3 +69,11 @@ TEST(negative_and_non_numeric_quantity) {
     CHECK(!parseIntStrict("-", v));
     CHECK(!parseIntStrict("99999999999", v));  // int overflow
 }
+
+// Logs name a recipient without giving their address away.
+TEST(redacted_email_keeps_first_letter_and_domain) {
+    CHECK_EQ(redactEmail("alice@uni.example"), std::string("a***@uni.example"));
+    CHECK_EQ(redactEmail("x@uni.example"), std::string("x***@uni.example"));
+    CHECK_EQ(redactEmail("not an email"), std::string("***"));
+    CHECK_EQ(redactEmail(""), std::string("***"));
+}
