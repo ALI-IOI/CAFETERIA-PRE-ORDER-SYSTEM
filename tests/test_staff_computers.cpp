@@ -107,3 +107,17 @@ TEST(staff_computers_empty_list_allows_this_computer_only) {
     CHECK(!staffComputerAllowed(sc, "10.0.0.5"));
     CHECK(!staffComputerAllowed(sc, "fe80::1"));
 }
+
+// Behind the HTTPS proxy every request comes from 127.0.0.1, so the empty-list
+// default ("this computer only") would let anyone reach the staff terminal.
+TEST(staff_computers_empty_list_refused_behind_https) {
+    StaffComputers sc;
+    staffComputersInit(sc);
+    std::string err;
+    CHECK(!staffComputersReadyBehindProxy(sc, err));
+    CHECK(err.find("staff_computers.txt") != std::string::npos);
+    sc.addr[sc.count++] = "192.168.10.21";
+    err.clear();
+    CHECK(staffComputersReadyBehindProxy(sc, err));
+    CHECK(err.empty());
+}

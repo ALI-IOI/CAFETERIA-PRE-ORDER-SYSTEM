@@ -132,6 +132,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Staff computer list error: %s\n", err.c_str());
         return 1;
     }
+    if (behindHttps && !staffComputersReadyBehindProxy(app.staffComputers, err)) {
+        std::fprintf(stderr, "Cannot start: %s\n", err.c_str());
+        return 1;
+    }
     if (app.staffComputers.count == 0)
         std::printf("NOTICE: config/staff_computers.txt is empty - the staff terminal opens only on this computer.\n");
     if (cfg.emailDomain.empty() || app.auth.uni.count == 0)
