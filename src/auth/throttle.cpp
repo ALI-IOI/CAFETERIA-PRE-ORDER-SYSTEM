@@ -31,6 +31,69 @@ ThrottleEntry* ttFind(ThrottleTable& t, const std::string& key) {
     return i < 0 ? nullptr : &t.slots[i];
 }
 
+// Reads one IPv6 group (1 to 4 hex digits); false when it is not one.
+static bool hexGroup(const std::string& s, size_t from, size_t to, int& out) {
+    if (to <= from || to - from > 4) return false;
+    out = 0;
+    for (size_t i = from; i < to; i++) {
+        char c = s[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) return false;
+        out = out * 16 + d;
+    }
+    return true;
+}
+
+// Reads the groups of `s` between from and to ("a:b:c"), at most `room` of them.
+static bool hexGroups(const std::string& s, size_t from, size_t to, int* groups, int room, int& n) {
+    n = 0;
+    if (from == to) return true;
+    size_t start = from;
+    for (size_t i = from; i <= to; i++) {
+        if (i < to && s[i] != ':') continue;
+        if (n == room || !hexGroup(s, start, i, groups[n])) return false;
+        n++;
+        start = i + 1;
+    }
+    return true;
+}
+
+std::string addressKey(const std::string& address) {
+    if (address.find(':') == std::string::npos) return address;  // IPv4
+    std::string a = address.substr(0, address.find('%'));      // drop a zone ("%eth0")
+    std::string lower;
+    for (char c : a) lower += (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    if (lower.rfind("::ffff:", 0) == 0 && lower.find('.') != std::string::npos) return lower.substr(7);
+    if (lower.find('.') != std::string::npos) return address;
+
+    int groups[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    size_t gap = lower.find("::");
+    if (gap == std::string::npos) {
+        int n;
+        if (!hexGroups(lower, 0, lower.size(), groups, 8, n) || n != 8) return address;
+    } else {
+        if (lower.find("::", gap + 1) != std::string::npos) return address;
+        int head[8], tail[8], nh, nt;
+        if (!hexGroups(lower, 0, gap, head, 7, nh) || !hexGroups(lower, gap + 2, lower.size(), tail, 7, nt) ||
+            nh + nt > 7)
+            return address;
+        for (int i = 0; i < nh; i++) groups[i] = head[i];
+        for (int i = 0; i < nt; i++) groups[8 - nt + i] = tail[i];
+    }
+    const char* hex = "0123456789abcdef";
+    std::string key;
+    for (int i = 0; i < 4; i++) {
+        std::string g;
+        int v = groups[i];
+        do {
+            g.insert(g.begin(), hex[v % 16]);
+            v /= 16;
+        } while (v > 0);
+        key += g + ":";
+    }
+    return key + ":/64";
+}
+
 ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now, const ThrottleEntry* keep) {
     int i = ttIndex(t, key);
     if (i < 0) {

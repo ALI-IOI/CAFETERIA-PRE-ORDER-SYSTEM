@@ -221,18 +221,19 @@ AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::strin
     t.hash = dummyHash();
     t.ipKey.clear();
     t.pairKey.clear();
-    t.address = ip;
+    const std::string address = addressKey(ip);  // an IPv6 network counts as one address
+    t.address = address;
     if (loginIn.empty() || loginIn.size() > (size_t)MAX_EMAIL_LEN || password.size() > (size_t)MAX_PASSWORD_LEN)
         return AuthResult::BadCredentials;
     const std::string name = toLower(loginIn);
     time_t now = a.clock->now();
-    ThrottleEntry* byAddress = ttGet(a.throttle, "ip " + ip, now);
-    ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + ip, now, byAddress);
+    ThrottleEntry* byAddress = ttGet(a.throttle, "ip " + address, now);
+    ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + address, now, byAddress);
     User* u = ulFind(a.users, name);
     if (u != nullptr && (u->role == Role::Staff) != staffPortal) u = nullptr;  // dummy check, then refused
     // The account-wide wait does not hold up an address this account signed in from
     // before, and attempts from there do not add to it.
-    bool accountWide = u != nullptr && !knownAddress(u, ip);
+    bool accountWide = u != nullptr && !knownAddress(u, address);
     if (now < byAddress->until || now < byPair->until || (accountWide && now < u->lockedUntil))
         return AuthResult::Locked;
 

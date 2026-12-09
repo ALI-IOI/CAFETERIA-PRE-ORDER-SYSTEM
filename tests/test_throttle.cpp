@@ -143,6 +143,30 @@ TEST(throttle_one_address_guessing_many_accounts_is_slowed) {
     CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.7"), AuthResult::Ok);  // other addresses are not affected
 }
 
+TEST(address_key_groups_ipv6_by_its_64_network) {
+    CHECK_EQ(addressKey("10.0.0.1"), std::string("10.0.0.1"));
+    CHECK_EQ(addressKey("2001:db8:1:2::1"), addressKey("2001:DB8:1:2:aaaa:bbbb:cccc:dddd"));
+    CHECK_EQ(addressKey("2001:db8:1:2::1"), addressKey("2001:0db8:0001:0002:0:0:0:9"));
+    CHECK_EQ(addressKey("2001:db8:1:2::1"), addressKey("2001:db8:1:2::1%eth0"));
+    CHECK(addressKey("2001:db8:1:2::1") != addressKey("2001:db8:1:3::1"));
+    CHECK_EQ(addressKey("2001:db8::1"), addressKey("2001:db8:0:0:ffff::"));
+    CHECK_EQ(addressKey("::ffff:10.0.0.1"), std::string("10.0.0.1"));  // IPv4 written as IPv6
+    CHECK_EQ(addressKey("not:an:address:at:all"), std::string("not:an:address:at:all"));
+}
+
+TEST(throttle_counts_an_ipv6_network_as_one_address) {
+    ThrottleFixture f;
+    // Each guess from a different address in one /64, at a different account.
+    int locked = 0;
+    for (int i = 0; i < 40; i++) {
+        std::string who = "user" + std::to_string(i) + "@uni.example";
+        std::string ip = "2001:db8:1:2::" + std::to_string(i + 1);
+        if (f.tryLogin("guess", ip.c_str(), who.c_str()) == AuthResult::Locked) locked++;
+    }
+    CHECK(locked > 0);
+    CHECK_EQ(f.tryLogin("studentpass1", "2001:db8:1:3::1"), AuthResult::Ok);  // the next network is not affected
+}
+
 TEST(throttle_table_reuses_the_stalest_entry_when_full) {
     ThrottleTable t;
     ttInit(t, 3);

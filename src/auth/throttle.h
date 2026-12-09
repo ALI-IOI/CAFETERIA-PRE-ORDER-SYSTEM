@@ -16,6 +16,11 @@
 // are free: 0 below freeFailures, then 2, 4, 8 ... seconds, never more than capSeconds.
 long long backoffSeconds(int failures, int freeFailures, long long capSeconds);
 
+// The part of a client address the throttles count by: an IPv4 address as it is,
+// an IPv6 address by its /64 network (one home or phone usually holds a whole /64,
+// so changing the last 64 bits must not reset the count).
+std::string addressKey(const std::string& address);
+
 struct ThrottleEntry {
     std::string key;
     int failures;

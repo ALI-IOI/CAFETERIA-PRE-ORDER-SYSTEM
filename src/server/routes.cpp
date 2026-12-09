@@ -167,7 +167,7 @@ static bool floodAllowed(const AppState& app, const Request& req) {
                           .count();
     std::lock_guard<std::mutex> lock(g_floodMu);
     if (g_flood.slots == nullptr) btInit(g_flood, FLOOD_ADDRESSES, FLOOD_BURST, FLOOD_PER_SECOND);
-    return btTake(g_flood, clientAddress(app, req), nowMs);
+    return btTake(g_flood, addressKey(clientAddress(app, req)), nowMs);
 }
 
 static void floodReply(Response& res) {
