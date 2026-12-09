@@ -205,6 +205,15 @@ main { max-width: var(--content); margin: 0 auto; padding: var(--space-5) var(--
 .btn--primary { background: var(--accent); color: var(--accent-ink); }
 .btn--danger { border-color: var(--danger); color: var(--danger); }
 .btn--block { width: 100%; }
+
+/* confirm dialog (staff: removing a coupon) */
+.dialog {
+  max-width: 30rem; padding: var(--space-5); border: 2px solid var(--ink); border-radius: var(--radius);
+  background: var(--panel); color: var(--ink);
+}
+.dialog::backdrop { background: #2A1410B3; }
+.dialog h2 { margin-top: 0; }
+.dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-4); }
 /* on the chili band: a cream button with chili text, as on a restaurant awning */
 .btn--cream { background: var(--bar-ink); border-color: var(--bar-ink); color: var(--accent-text); }
 .btn--ghost { background: var(--bar); border-color: var(--bar-ink); color: var(--bar-ink); }

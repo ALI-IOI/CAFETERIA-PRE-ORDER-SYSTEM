@@ -440,6 +440,20 @@ async function loadOrders() {
 
 // ---- coupons --------------------------------------------------------------
 
+// Removing a coupon cannot be undone, so it is confirmed first in a modal dialog
+// (focus moves into it, Escape keeps the coupon, focus returns to the button).
+function confirmRemove(c, button) {
+  const dialog = document.getElementById("confirm-remove");
+  document.getElementById("confirm-remove-text").textContent =
+    "Coupon " + c.code + " (" + c.occasion + ") will be deleted. Removing is not on the undo list; " +
+    "switch it off instead if you may need it again.";
+  dialog.returnValue = "";
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue === "remove") action("/api/staff/coupons/remove", { code: c.code }, button, "Removing…");
+  }, { once: true });
+  dialog.showModal();
+}
+
 function couponRow(c) {
   const activeId = "coupon-on-" + c.code;
   const on = el("input", { id: activeId, type: "checkbox", checked: c.active });
@@ -456,7 +470,7 @@ function couponRow(c) {
       el("span", { class: "visually-hidden" }, "Coupon " + c.code + " switched on"), on)),
     el("td", {}, el("button", {
       class: "btn btn--danger", type: "button", "aria-label": "Remove coupon " + c.code,
-      onclick: (e) => action("/api/staff/coupons/remove", { code: c.code }, e.currentTarget, "Removing…"),
+      onclick: (e) => confirmRemove(c, e.currentTarget),
     }, "Remove")));
 }
 
