@@ -131,6 +131,37 @@ TEST(smtp_password_goes_to_curl_on_stdin_never_in_a_file) {
 #endif
 }
 
+// curl is started before its config is written, so a config bigger than a pipe's
+// buffer (4 KB by default on Windows) cannot leave the writer waiting for ever.
+TEST(smtp_config_longer_than_a_pipe_buffer_reaches_curl) {
+    fs::path dir = fs::temp_directory_path() / "cafeteria_tests" / "smtp_long";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string outFile = (dir / "fake_curl_out.txt").string();
+    std::string longPass(12000, 'p');
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", longPass.c_str());
+    _putenv_s("FAKE_CURL_OUT", outFile.c_str());
+#else
+    setenv("CAFE_SMTP_PASSWORD", longPass.c_str(), 1);
+    setenv("FAKE_CURL_OUT", outFile.c_str(), 1);
+#endif
+    SmtpConfig cfg;
+    cfg.host = "smtp.example.org";
+    cfg.sender = "cafeteria@uni.example";
+    cfg.curlPath = FAKE_CURL;
+    {
+        SmtpCurlSender sender(cfg, (dir / "tmp").string());
+        CHECK(sender.send(note(NotifType::Ready, "alice@uni.example", "Ready", "Your food is ready.")));
+    }
+    CHECK(slurp(outFile).find("STDIN user = \"cafeteria@uni.example:" + longPass + "\"") != std::string::npos);
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", "");
+#else
+    unsetenv("CAFE_SMTP_PASSWORD");
+#endif
+}
+
 TEST(smtp_config_with_placeholder_uses_outbox) {
     fs::path dir = fs::temp_directory_path() / "cafeteria_tests" / "smtpcfg";
     fs::create_directories(dir);

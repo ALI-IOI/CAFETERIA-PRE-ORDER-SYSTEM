@@ -170,9 +170,10 @@ static std::string curlConfigEscape(const std::string& s) {
     return out;
 }
 
-// The curl config (a few hundred bytes) is written into the pipe before curl
-// starts, so it must fit in the pipe's buffer.
-static const size_t MAX_CURL_INPUT = 4000;
+// The curl config is a few hundred bytes; this bounds it. On Windows curl is
+// started before the config is written, so it may be bigger than the pipe's
+// buffer. Elsewhere it is written first, into a pipe that holds at least 16 KB.
+static const size_t MAX_CURL_INPUT = 16000;
 static const int CURL_WAIT_SECONDS = 90;
 
 #ifdef _WIN32
@@ -183,17 +184,11 @@ static bool runCurl(const SmtpConfig& cfg, const std::string& to, const std::str
     if (input.size() > MAX_CURL_INPUT) return false;
     SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
     HANDLE readEnd, writeEnd;
-    if (!CreatePipe(&readEnd, &writeEnd, &sa, (DWORD)(MAX_CURL_INPUT + 96))) return false;
+    if (!CreatePipe(&readEnd, &writeEnd, &sa, 0)) return false;
     SetHandleInformation(writeEnd, HANDLE_FLAG_INHERIT, 0);
-    DWORD written = 0;
-    bool wrote = WriteFile(writeEnd, input.data(), (DWORD)input.size(), &written, nullptr) && written == input.size();
-    CloseHandle(writeEnd);  // curl reads the config, then end of input
-    if (!wrote) {
-        CloseHandle(readEnd);
-        return false;
-    }
     // curl inherits the pipe's read end and nothing else this process has open.
-    bool ok = false;
+    bool started = false, ok = false;
+    PROCESS_INFORMATION pi = {};
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
     char* attrBuf = new char[size];
@@ -207,24 +202,32 @@ static bool runCurl(const SmtpConfig& cfg, const std::string& to, const std::str
             si.StartupInfo.hStdInput = readEnd;
             si.lpAttributeList = attrs;
             std::string cmd = buildCurlCommandLine(cfg, to, msgPath);
-            PROCESS_INFORMATION pi = {};
-            if (CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                               nullptr, nullptr, &si.StartupInfo, &pi)) {
-                if (WaitForSingleObject(pi.hProcess, CURL_WAIT_SECONDS * 1000) == WAIT_OBJECT_0) {
-                    DWORD code = 1;
-                    GetExitCodeProcess(pi.hProcess, &code);
-                    ok = code == 0;
-                } else {
-                    TerminateProcess(pi.hProcess, 1);
-                }
-                CloseHandle(pi.hProcess);
-                CloseHandle(pi.hThread);
-            }
+            started = CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE,
+                                     CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                     &si.StartupInfo, &pi) != 0;
         }
         DeleteProcThreadAttributeList(attrs);
     }
     delete[] attrBuf;
+    // Only curl holds the read end now: if it exits without reading, the write
+    // below fails instead of waiting for a reader that will never come.
     CloseHandle(readEnd);
+    if (!started) {
+        CloseHandle(writeEnd);
+        return false;
+    }
+    DWORD written = 0;
+    bool wrote = WriteFile(writeEnd, input.data(), (DWORD)input.size(), &written, nullptr) && written == input.size();
+    CloseHandle(writeEnd);  // curl reads the config, then end of input
+    if (WaitForSingleObject(pi.hProcess, CURL_WAIT_SECONDS * 1000) == WAIT_OBJECT_0) {
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        ok = wrote && code == 0;
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
     return ok;
 }
 #else
