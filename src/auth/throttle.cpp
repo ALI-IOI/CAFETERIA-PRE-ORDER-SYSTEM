@@ -31,7 +31,7 @@ ThrottleEntry* ttFind(ThrottleTable& t, const std::string& key) {
     return i < 0 ? nullptr : &t.slots[i];
 }
 
-ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now) {
+ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now, const ThrottleEntry* keep) {
     int i = ttIndex(t, key);
     if (i < 0) {
         if (t.count < t.capacity) {
@@ -40,7 +40,7 @@ ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now) {
             // Full: reuse the stalest entry, preferring one that no longer makes anyone
             // wait. Entries seen this second are skipped: the caller may still hold one.
             for (int k = 0; k < t.capacity; k++) {
-                if (t.slots[k].lastSeen >= now) continue;
+                if (t.slots[k].lastSeen >= now || &t.slots[k] == keep) continue;
                 if (i < 0) {
                     i = k;
                     continue;
@@ -48,7 +48,7 @@ ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now) {
                 bool kFree = t.slots[k].until <= now, iFree = t.slots[i].until <= now;
                 if ((kFree && !iFree) || (kFree == iFree && t.slots[k].lastSeen < t.slots[i].lastSeen)) i = k;
             }
-            if (i < 0) i = 0;  // every entry was seen this very second
+            if (i < 0) i = &t.slots[0] == keep ? 1 : 0;  // every entry was seen this very second
         }
         t.slots[i].key = key;
         t.slots[i].failures = 0;

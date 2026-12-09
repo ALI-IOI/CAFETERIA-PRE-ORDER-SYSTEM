@@ -36,7 +36,9 @@ void ttInit(ThrottleTable& t, int capacity);
 void ttFree(ThrottleTable& t);
 ThrottleEntry* ttFind(ThrottleTable& t, const std::string& key);  // nullptr when absent
 // Finds the entry or makes a zeroed one; either way lastSeen becomes `now`.
-ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now);
+// `keep` (an entry the caller still holds) is never reused for the new one.
+// The table must have room for at least two entries.
+ThrottleEntry* ttGet(ThrottleTable& t, const std::string& key, time_t now, const ThrottleEntry* keep = nullptr);
 void ttRemove(ThrottleTable& t, const std::string& key);
 
 struct Bucket {

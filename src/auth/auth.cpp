@@ -227,7 +227,7 @@ AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::strin
     const std::string name = toLower(loginIn);
     time_t now = a.clock->now();
     ThrottleEntry* byAddress = ttGet(a.throttle, "ip " + ip, now);
-    ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + ip, now);
+    ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + ip, now, byAddress);
     User* u = ulFind(a.users, name);
     if (u != nullptr && (u->role == Role::Staff) != staffPortal) u = nullptr;  // dummy check, then refused
     // The account-wide wait does not hold up an address this account signed in from

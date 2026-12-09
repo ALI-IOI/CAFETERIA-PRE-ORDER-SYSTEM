@@ -160,6 +160,19 @@ TEST(throttle_table_reuses_the_stalest_entry_when_full) {
     ttFree(t);
 }
 
+TEST(throttle_full_table_keeps_address_and_pair_entries_apart) {
+    ThrottleFixture f;
+    time_t now = f.auth.clock->now();
+    for (int i = 0; i < THROTTLE_ENTRIES; i++) ttGet(f.auth.throttle, "filler " + std::to_string(i), now);
+    LoginTicket t;
+    CHECK_EQ(loginBegin(f.auth, "orpheus@uni.example", "guess", false, t, "10.0.0.66"), AuthResult::Ok);
+    CHECK(t.ipKey != t.pairKey);
+    ThrottleEntry* byAddress = ttFind(f.auth.throttle, t.ipKey);
+    ThrottleEntry* byPair = ttFind(f.auth.throttle, t.pairKey);
+    CHECK(byAddress != nullptr && byPair != nullptr && byAddress != byPair);
+    CHECK(byAddress != nullptr && byAddress->failures == 1);
+}
+
 TEST(flood_bucket_refuses_after_the_burst_and_refills) {
     BucketTable b;
     btInit(b, 8, 3, 1.0);  // 3 at once, then one a second
