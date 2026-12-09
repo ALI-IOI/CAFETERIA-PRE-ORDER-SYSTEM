@@ -1,6 +1,6 @@
 # Local demo (sample data)
 
-Runs the server with the **sample** university list (the team's real IDs, test domain `uni.example`)
+Runs the server with the **sample** university list (test domain `uni.example`)
 and a fake clock starting at 08:30, so the whole day can be shown in minutes.
 Emails are written to `demo/data/outbox/` (open the `.txt` files to read them).
 
