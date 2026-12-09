@@ -1330,7 +1330,7 @@ void registerRoutes(httplib::Server& svr, AppState& app, bool devRoutes) {
     svr.set_pre_routing_handler([&](const Request& req, Response& res) {
         // First: outside the cafeteria's own computers the staff terminal does not
         // exist - the same empty 404 httplib gives for a missing page.
-        if (isStaffPath(req.path) && !staffComputerAllowed(app.staffComputers, req.remote_addr)) {
+        if (isStaffPath(req.path) && !staffComputerAllowed(app.staffComputers, clientAddress(app, req))) {
             res.status = 404;
             if (req.has_header("Content-Length") || req.has_header("Transfer-Encoding"))
                 res.set_header("Connection", "close");  // the body is left unread

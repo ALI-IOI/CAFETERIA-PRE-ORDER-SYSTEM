@@ -86,12 +86,14 @@ static int freePort() {
 
 static std::string g_exe, g_root, g_work, g_data, g_config;
 static int g_port = 0;
+static bool g_behindHttps = false;  // start the server as if behind an https proxy
 
 static bool startServer(ServerProc& sp, const std::string& fakeTime) {
 #ifdef _WIN32
     std::string cmd = "\"" + g_exe + "\" --port " + std::to_string(g_port) + " --data \"" + g_data +
                       "\" --config \"" + g_config + "\" --seed \"" + g_root + "/seed\" --web \"" + g_root +
-                      "/web\" --fake-clock " + fakeTime + " --tick-seconds 0";
+                      "/web\" --fake-clock " + fakeTime + " --tick-seconds 0" +
+                      (g_behindHttps ? " --behind-https" : "");
     SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
     HANDLE log = CreateFileA((g_work + "/server.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -109,7 +111,8 @@ static bool startServer(ServerProc& sp, const std::string& fakeTime) {
     std::string port = std::to_string(g_port), seed = g_root + "/seed", web = g_root + "/web";
     const char* argv[] = {g_exe.c_str(), "--port", port.c_str(), "--data", g_data.c_str(), "--config",
                           g_config.c_str(), "--seed", seed.c_str(), "--web", web.c_str(), "--fake-clock",
-                          fakeTime.c_str(), "--tick-seconds", "0", nullptr};
+                          fakeTime.c_str(), "--tick-seconds", "0", nullptr, nullptr};
+    if (g_behindHttps) argv[15] = "--behind-https";
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
@@ -181,9 +184,10 @@ struct Browser {
         remember(r);
         return r;
     }
-    httplib::Result get(const std::string& path) {
+    httplib::Result get(const std::string& path, const std::string& forwardedFor = "") {
         httplib::Headers h;
         if (!cookie.empty()) h.emplace("Cookie", cookie);
+        if (!forwardedFor.empty()) h.emplace("X-Forwarded-For", forwardedFor);
         auto r = cli.Get(path, h);
         remember(r);
         return r;
@@ -1053,6 +1057,23 @@ static int realMain(int argc, char** argv) {
         check(has(log, "NOTICE: config/staff_computers.txt is empty - the staff terminal opens only on this computer.") &&
                   status(guest.get("/staff/login.html")) == 200,
               "staff hidden: empty list prints the notice and the page opens");
+
+        // Behind the https proxy every request comes from this computer; the staff
+        // terminal must go by the address the proxy forwards, not by 127.0.0.1.
+        killServer(server);
+        std::ofstream(g_config + "/staff_computers.txt") << "# only the counter PC\n10.20.30.40\n";
+        g_behindHttps = true;
+        check(startServer(server, "2026-10-24T09:00"), "setup: restart behind the https proxy");
+        int counter = status(guest.get("/staff/login.html", "10.20.30.40"));
+        int other = status(guest.get("/staff/login.html", "10.9.9.9"));
+        int noHeader = status(guest.get("/staff/login.html"));
+        check(counter == 200 && other == 404 && noHeader == 404,
+              "staff hidden: behind the proxy the forwarded address decides",
+              std::to_string(counter) + " " + std::to_string(other) + " " + std::to_string(noHeader));
+        killServer(server);
+        g_behindHttps = false;
+        std::ofstream(g_config + "/staff_computers.txt") << "# no counter PCs listed yet\n";
+        check(startServer(server, "2026-10-24T09:00"), "setup: restart without the proxy");
     }
 
     // ---- eggshell theme ---------------------------------------------------------------------
