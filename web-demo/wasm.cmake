@@ -16,8 +16,8 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/ds/*.cpp src/core/*.cpp src/storage/*.cpp src/auth/*.cpp src/email/*.cpp)
 add_executable(cafe_demo ${CORE_SOURCES} src/version.cpp
   src/server/app.cpp src/server/json.cpp src/server/routes.cpp src/wasm/demo_main.cpp)
-# src/wasm comes first so routes.cpp gets the socket-free stand-in for httplib.h.
-target_include_directories(cafe_demo PRIVATE src/wasm src ${SODIUM_WASM}/include)
+# routes.h includes the socket-free stand-in (src/wasm/httplib_wasm_shim.h) under Emscripten.
+target_include_directories(cafe_demo PRIVATE src ${SODIUM_WASM}/include)
 target_compile_definitions(cafe_demo PRIVATE SODIUM_STATIC)
 target_compile_options(cafe_demo PRIVATE -O2)
 target_link_libraries(cafe_demo PRIVATE ${SODIUM_WASM}/lib/libsodium.a)

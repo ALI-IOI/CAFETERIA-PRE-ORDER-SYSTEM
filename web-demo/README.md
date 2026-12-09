@@ -17,7 +17,7 @@ The demo accounts are listed on both login pages (and in `demo/README.md`).
 | File | Part |
 |---|---|
 | `src/wasm/demo_main.cpp` | Starts the server like `src/server/main.cpp` does and answers one request at a time (`cafe_request`); the minute timer is `cafe_tick` |
-| `src/wasm/httplib.h` | Stand-in for cpp-httplib with only what `routes.cpp` uses, without sockets |
+| `src/wasm/httplib_wasm_shim.h` | Stand-in for cpp-httplib with only what `routes.cpp` uses, without sockets |
 | `web-demo/cafe-worker.js` | Runs the WebAssembly server in a worker shared by all open tabs; keeps `data/` in IndexedDB |
 | `web-demo/demo.js` | Loaded first on every page: sends the pages' `/api/` requests to the worker, keeps the session cookies, adds the demo bar and the demo accounts |
 | `web-demo/wasm.cmake`, `web-demo/make_site.cmake` | The build and the site: a copy of `web/` with links under `/CAFETERIA-PRE-ORDER-SYSTEM/` |
