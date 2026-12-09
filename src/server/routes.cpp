@@ -170,7 +170,9 @@ static bool floodAllowed(const AppState& app, const Request& req) {
     return btTake(g_flood, addressKey(clientAddress(app, req)), nowMs);
 }
 
+// Retry-After: the whole seconds until the bucket holds a token again.
 static void floodReply(Response& res) {
+    res.set_header("Retry-After", std::to_string((int)(1.0 / FLOOD_PER_SECOND + 0.999)));
     reply(res, 429, jsonError("Too many requests from your network. Please wait a minute and try again."));
 }
 

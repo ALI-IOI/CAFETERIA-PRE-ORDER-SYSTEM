@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -26,6 +27,7 @@
 namespace fs = std::filesystem;
 
 static int g_failures = 0, g_checks = 0;
+static std::atomic<int> g_floodWaits(0);  // 429s from the flood limit that the client waited out
 static void check(bool ok, const char* name, const std::string& detail = "") {
     g_checks++;
     if (ok) {
@@ -168,11 +170,19 @@ struct Browser {
         cli.set_write_timeout(15, 0);
     }
 
+    // Every request here comes from 127.0.0.1, so on a fast machine the login and
+    // register calls can use up that address's flood allowance (a real-time token
+    // bucket). Like a well-behaved client, wait as the 429's Retry-After says.
     httplib::Result post(const std::string& path, const httplib::Params& params, bool withHeader = true) {
         httplib::Headers h;
         if (withHeader) h.emplace("X-Cafe", "1");
         if (!cookie.empty()) h.emplace("Cookie", cookie);
         auto r = cli.Post(path, h, params);
+        for (int tries = 0; tries < 30 && r && r->status == 429 && r->has_header("Retry-After"); tries++) {
+            g_floodWaits++;
+            std::this_thread::sleep_for(std::chrono::seconds(std::atoi(r->get_header_value("Retry-After").c_str())));
+            r = cli.Post(path, h, params);
+        }
         remember(r);
         return r;
     }
@@ -1005,14 +1015,15 @@ static int realMain(int argc, char** argv) {
     // ---- hidden staff terminal ------------------------------------------------------------
     {
         Browser guest, student;
-        student.post("/api/login", {{"email", "orpheus@uni.example"}, {"password", PW}});
-        bool noLinks = true;
-        std::string where;
+        auto sl = student.post("/api/login", {{"email", "orpheus@uni.example"}, {"password", PW}});
+        bool noLinks = status(sl) == 200;
+        std::string where = noLinks ? "" : "login=" + std::to_string(status(sl)) + " " + body(sl) + " ";
         for (const char* page : {"/", "/login.html", "/register.html"})
-            if (has(body(guest.get(page)), "/staff/")) noLinks = false, where += page;
+            if (has(body(guest.get(page)), "/staff/")) noLinks = false, where += std::string(page) + " links ";
         for (const char* page : {"/menu.html", "/reservations.html", "/account.html"}) {
             auto pr = student.get(page);
-            if (status(pr) != 200 || has(body(pr), "/staff/")) noLinks = false, where += page;
+            if (status(pr) != 200 || has(body(pr), "/staff/"))
+                noLinks = false, where += std::string(page) + "=" + std::to_string(status(pr)) + " ";
         }
         check(noLinks, "staff hidden: no public page links to /staff/", where);
         // The staff pages' own scripts live under /staff/ too, so they are hidden with them.
@@ -1100,6 +1111,7 @@ static int realMain(int argc, char** argv) {
     killServer(server);
     std::printf("(server stopped)\n");
     std::fflush(stdout);
+    if (g_floodWaits > 0) std::printf("(waited out the login flood limit %d time(s))\n", g_floodWaits.load());
     std::printf("\n%d checks, %d passed, %d failed\n", g_checks, g_checks - g_failures, g_failures);
     std::fflush(stdout);
     return g_failures;
