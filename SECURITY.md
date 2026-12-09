@@ -18,8 +18,10 @@ WebAssembly demo, never a live cafeteria), and the commit you tested.
 - **Accounts** — passwords and email verification codes are stored only as Argon2id hashes (libsodium).
   Registration is limited to university emails that match the official list.
 - **Logins** — failed attempts slow down the address they come from (growing waits up to 15 minutes)
-  instead of locking the account, so a third party cannot lock someone out. Each address also has a
-  flood limit before it can use the password-hashing queue.
+  instead of locking the account. Guesses at one account from many addresses make that account wait
+  up to a minute at a time; the owner is not held by this on the last 4 addresses they signed in from,
+  but on a new address a steady guesser can keep them waiting. Each address also has a flood limit
+  before it can use the password-hashing queue.
 - **Sessions** — random 256-bit tokens in `HttpOnly`, `SameSite=Strict` cookies (`Secure` behind
   HTTPS); roles are checked on the server for every request.
 - **Requests** — POSTs need a custom header that cross-site forms cannot send; request bodies are size

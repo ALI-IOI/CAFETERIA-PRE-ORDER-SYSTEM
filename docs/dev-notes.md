@@ -43,7 +43,10 @@ considered but not built. For the overall design see
   address; past a free allowance each failure doubles the wait (2, 4, 8 s … up to `lockout_minutes`).
   An earlier version locked the account for 15 minutes after 5 failures, which let anyone who knew a
   login lock its owner out. An account-wide count (for guesses from many addresses) waits at most a
-  minute. Attempts are counted before the password check, so guesses sent at the same time cannot all
+  minute at a time, and does not apply on the last 4 addresses the account signed in from (kept in
+  memory), so steady guessing cannot hold the owner up at a computer they have used before. Exempting
+  every address with no failures of its own was rejected: each fresh address would get a guess past
+  the account-wide count. Attempts are counted before the password check, so guesses sent at the same time cannot all
   slip through; a right password takes its count back.
 - **Password hashing runs outside the server lock**, two at a time with a short queue, so one login never
   holds up other requests; each address is also limited to a burst of password checks before it may

@@ -201,12 +201,27 @@ static long long accountWait(const AuthState& a, int failures) {
     return backoffSeconds(failures, ACCOUNT_FREE_FACTOR * a.cfg.lockoutFailures, ACCOUNT_MAX_WAIT_SECONDS);
 }
 
+static bool knownAddress(const User* u, const std::string& address) {
+    if (address.empty()) return false;
+    for (int i = 0; i < KNOWN_ADDRESSES; i++)
+        if (u->knownAddresses[i] == address) return true;
+    return false;
+}
+
+// Remembers the address, replacing the oldest of the KNOWN_ADDRESSES when all are used.
+static void rememberAddress(User* u, const std::string& address) {
+    if (address.empty() || knownAddress(u, address)) return;
+    u->knownAddresses[u->knownNext] = address;
+    u->knownNext = (u->knownNext + 1) % KNOWN_ADDRESSES;
+}
+
 AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::string& password, bool staffPortal,
                       LoginTicket& t, const std::string& ip) {
     t.login.clear();
     t.hash = dummyHash();
     t.ipKey.clear();
     t.pairKey.clear();
+    t.address = ip;
     if (loginIn.empty() || loginIn.size() > (size_t)MAX_EMAIL_LEN || password.size() > (size_t)MAX_PASSWORD_LEN)
         return AuthResult::BadCredentials;
     const std::string name = toLower(loginIn);
@@ -215,7 +230,10 @@ AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::strin
     ThrottleEntry* byPair = ttGet(a.throttle, "pair " + name + " " + ip, now);
     User* u = ulFind(a.users, name);
     if (u != nullptr && (u->role == Role::Staff) != staffPortal) u = nullptr;  // dummy check, then refused
-    if (now < byAddress->until || now < byPair->until || (u != nullptr && now < u->lockedUntil))
+    // The account-wide wait does not hold up an address this account signed in from
+    // before, and attempts from there do not add to it.
+    bool accountWide = u != nullptr && !knownAddress(u, ip);
+    if (now < byAddress->until || now < byPair->until || (accountWide && now < u->lockedUntil))
         return AuthResult::Locked;
 
     // Counted as a failure before the check: guesses sent at the same time cannot
@@ -228,8 +246,10 @@ AuthResult loginBegin(AuthState& a, const std::string& loginIn, const std::strin
     t.ipKey = byAddress->key;
     t.pairKey = byPair->key;
     if (u == nullptr) return AuthResult::Ok;
-    u->failedLogins++;
-    u->lockedUntil = now + (time_t)accountWait(a, u->failedLogins);
+    if (accountWide) {
+        u->failedLogins++;
+        u->lockedUntil = now + (time_t)accountWait(a, u->failedLogins);
+    }
     t.login = u->login;
     t.hash = u->passwordHash;
     return AuthResult::Ok;
@@ -249,6 +269,7 @@ AuthResult loginFinish(AuthState& a, const LoginTicket& t, bool passwordOk, std:
     u->failedLogins = 0;
     u->lockedUntil = 0;
     if (!u->verified) return AuthResult::NotVerified;
+    rememberAddress(u, t.address);
 
     time_t now = a.clock->now();
     Session* s = new Session;

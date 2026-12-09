@@ -49,8 +49,10 @@ works: `web-demo/README.md`. All sample people use the reserved test domain `uni
 - **Passwords and verification codes** are Argon2id hashes (libsodium). Registration needs a university
   email that matches the official list, confirmed by an emailed 6-digit code (5 tries, 15 minutes).
 - **Login throttling, not account locks.** Failures are counted per address and per account + address,
-  and each further failure doubles the wait (2, 4, 8 s … at most 15 minutes), so guessing is slow but
-  nobody else can lock you out. Guesses from many addresses at one account make it wait at most a minute.
+  and each further failure doubles the wait (2, 4, 8 s … at most 15 minutes), so guessing is slow and
+  nobody else's guesses slow down your own address. Guesses from many addresses at one account make it
+  wait up to a minute at a time; that wait does not apply on the last 4 addresses the account signed in
+  from, but on a new address someone guessing steadily can keep you waiting.
 - **Flood limit** — each address gets a burst of 30 password checks, then 2 a second, before it may queue
   for the (deliberately slow) password hashing.
 - **Sessions** are random 256-bit tokens in `HttpOnly`, `SameSite=Strict` cookies (`Secure` behind

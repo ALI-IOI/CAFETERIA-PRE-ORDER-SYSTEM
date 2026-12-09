@@ -88,6 +88,38 @@ TEST(throttle_third_party_cannot_lock_out_the_owner) {
     CHECK_EQ(first, AuthResult::Ok);
 }
 
+TEST(throttle_known_address_is_not_held_by_the_account_wide_wait) {
+    ThrottleFixture f;
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.7"), AuthResult::Ok);  // the owner's usual computer
+    // Guesses from many addresses, each waiting out the account-wide wait, so the
+    // account is always held when the next one arrives.
+    for (int i = 0; i < 20; i++) {
+        std::string ip = "203.0.113." + std::to_string(i + 1);
+        CHECK_EQ(f.tryLogin("guess", ip.c_str()), AuthResult::BadCredentials);
+        f.clock.t += ACCOUNT_MAX_WAIT_SECONDS;
+    }
+    f.clock.t -= ACCOUNT_MAX_WAIT_SECONDS;  // right after the last guess
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.8"), AuthResult::Locked);  // a new address is still held
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.7"), AuthResult::Ok);      // the owner's address is not
+}
+
+TEST(throttle_account_remembers_only_a_few_addresses) {
+    ThrottleFixture f;
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.1"), AuthResult::Ok);
+    for (int i = 0; i < KNOWN_ADDRESSES; i++) {
+        std::string ip = "10.0.1." + std::to_string(i);
+        CHECK_EQ(f.tryLogin("studentpass1", ip.c_str()), AuthResult::Ok);
+    }
+    for (int i = 0; i < 20; i++) {
+        std::string ip = "203.0.113." + std::to_string(i + 1);
+        CHECK_EQ(f.tryLogin("guess", ip.c_str()), AuthResult::BadCredentials);
+        f.clock.t += ACCOUNT_MAX_WAIT_SECONDS;
+    }
+    f.clock.t -= ACCOUNT_MAX_WAIT_SECONDS;
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.0.1"), AuthResult::Locked);  // pushed out by newer ones
+    CHECK_EQ(f.tryLogin("studentpass1", "10.0.1.0"), AuthResult::Ok);
+}
+
 TEST(throttle_wait_never_longer_than_the_cap) {
     ThrottleFixture f;
     const long long cap = (long long)f.auth.cfg.lockoutMinutes * 60;

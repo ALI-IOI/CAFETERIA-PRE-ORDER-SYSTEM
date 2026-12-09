@@ -23,9 +23,11 @@ const int MAX_SESSIONS_PER_USER = 10;  // the 11th login signs out that person's
 
 // Login throttling. Failed attempts are counted per address ("ip") and per account
 // + address ("pair"); past a free allowance each further failure doubles the wait
-// (2, 4, 8 ... s, at most lockoutMinutes). Nothing is ever locked: the owner of an
-// account, from their own address, is never refused because of someone else's
-// guesses, except by the account-wide safeguard below, which caps its wait at a minute.
+// (2, 4, 8 ... s, at most lockoutMinutes). Guesses from many addresses at one
+// account also make that account wait (at most a minute each time) - except from
+// the last KNOWN_ADDRESSES addresses the account signed in from, so the owner at
+// a computer they have used before is never held up by someone else's guesses.
+// From a new address the owner can be held up while such guessing goes on.
 const int ADDRESS_FREE_FACTOR = 4;        // an address may fail 4 x lockoutFailures times (shared campus networks)
 const int ACCOUNT_FREE_FACTOR = 2;        // account-wide (guesses from many addresses): 2 x lockoutFailures
 const int ACCOUNT_MAX_WAIT_SECONDS = 60;  // the account-wide wait never exceeds a minute
@@ -125,6 +127,7 @@ struct LoginTicket {
     std::string hash;     // the stored hash when the attempt began
     std::string ipKey;    // throttle entries this attempt was counted in
     std::string pairKey;
+    std::string address;  // remembered by the account if the password is right
 };
 AuthResult loginBegin(AuthState& a, const std::string& login, const std::string& password, bool staffPortal,
                       LoginTicket& t, const std::string& ip = "");
