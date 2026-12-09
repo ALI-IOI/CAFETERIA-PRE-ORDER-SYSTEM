@@ -14,7 +14,14 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -35,9 +42,40 @@ static bool has(const std::string& s, const std::string& part) { return s.find(p
 // ---- server process ---------------------------------------------------------------
 
 struct ServerProc {
+#ifdef _WIN32
     PROCESS_INFORMATION pi = {};
+#else
+    pid_t pid = 0;
+    long exitCode = -1;  // once reaped
+#endif
     bool running = false;
 };
+
+// Waits up to ms for the process to end; true (and its exit code) once it has.
+static bool procWait(ServerProc& sp, int ms, long& code) {
+#ifdef _WIN32
+    if (WaitForSingleObject(sp.pi.hProcess, (DWORD)ms) != WAIT_OBJECT_0) return false;
+    DWORD c = 1;
+    GetExitCodeProcess(sp.pi.hProcess, &c);
+    code = (long)c;
+    return true;
+#else
+    if (!sp.running) {  // already reaped
+        code = sp.exitCode;
+        return true;
+    }
+    for (int waited = 0;; waited += 20) {
+        int status = 0;
+        if (waitpid(sp.pid, &status, WNOHANG) == sp.pid) {
+            code = sp.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            sp.running = false;  // reaped: nothing left to kill
+            return true;
+        }
+        if (waited >= ms) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+#endif
+}
 
 static int freePort() {
     httplib::Server probe;
@@ -50,6 +88,7 @@ static std::string g_exe, g_root, g_work, g_data, g_config;
 static int g_port = 0;
 
 static bool startServer(ServerProc& sp, const std::string& fakeTime) {
+#ifdef _WIN32
     std::string cmd = "\"" + g_exe + "\" --port " + std::to_string(g_port) + " --data \"" + g_data +
                       "\" --config \"" + g_config + "\" --seed \"" + g_root + "/seed\" --web \"" + g_root +
                       "/web\" --fake-clock " + fakeTime + " --tick-seconds 0";
@@ -66,23 +105,51 @@ static bool startServer(ServerProc& sp, const std::string& fakeTime) {
                              &sp.pi) != 0;
     CloseHandle(log);
     if (!ok) return false;
+#else
+    std::string port = std::to_string(g_port), seed = g_root + "/seed", web = g_root + "/web";
+    const char* argv[] = {g_exe.c_str(), "--port", port.c_str(), "--data", g_data.c_str(), "--config",
+                          g_config.c_str(), "--seed", seed.c_str(), "--web", web.c_str(), "--fake-clock",
+                          fakeTime.c_str(), "--tick-seconds", "0", nullptr};
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int log = open((g_work + "/server.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+        }
+        execv(argv[0], (char* const*)argv);
+        _exit(127);
+    }
+    sp.pid = pid;
+#endif
     sp.running = true;
     httplib::Client c("127.0.0.1", g_port);
     for (int i = 0; i < 100; i++) {
-        if (WaitForSingleObject(sp.pi.hProcess, 0) == WAIT_OBJECT_0) return false;  // exited at start-up
+        long code;
+        if (procWait(sp, 0, code)) return false;  // exited at start-up
         auto r = c.Get("/api/health");
         if (r && r->status == 200) return true;
-        Sleep(100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     return false;
 }
 
 static void killServer(ServerProc& sp) {
-    if (!sp.running) return;
-    TerminateProcess(sp.pi.hProcess, 1);  // simulates a crash / power cut
-    WaitForSingleObject(sp.pi.hProcess, 5000);
+#ifdef _WIN32
+    if (sp.pi.hProcess == nullptr) return;
+    if (sp.running) {
+        TerminateProcess(sp.pi.hProcess, 1);  // simulates a crash / power cut
+        WaitForSingleObject(sp.pi.hProcess, 5000);
+    }
     CloseHandle(sp.pi.hProcess);
     CloseHandle(sp.pi.hThread);
+    sp.pi = {};
+#else
+    if (!sp.running) return;
+    kill(sp.pid, SIGKILL);  // simulates a crash / power cut
+    waitpid(sp.pid, nullptr, 0);
+#endif
     sp.running = false;
 }
 
@@ -223,12 +290,17 @@ static void writeFixtures() {
         std::ifstream lock(g_data + "/server.lock");
         unsigned long pid = 0;
         if (lock >> pid && pid > 0) {
+#ifdef _WIN32
             HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
             if (h != nullptr) {
                 TerminateProcess(h, 1);
                 WaitForSingleObject(h, 5000);
                 CloseHandle(h);
             }
+#else
+            kill((pid_t)pid, SIGKILL);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+#endif
         }
     }
     fs::remove_all(g_work);
@@ -538,11 +610,8 @@ static int realMain(int argc, char** argv) {
         g_port = freePort();
         ServerProc second;
         bool started = startServer(second, "2026-10-23T12:00");
-        DWORD code = STILL_ACTIVE;
-        if (second.running) {
-            WaitForSingleObject(second.pi.hProcess, 5000);
-            GetExitCodeProcess(second.pi.hProcess, &code);
-        }
+        long code = -1;
+        if (!procWait(second, 5000, code)) code = -1;
         killServer(second);
         g_port = savedPort;
         std::ifstream lk2(g_data + "/server.lock");

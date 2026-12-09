@@ -1,6 +1,12 @@
 # Checks the staff-account tool: creates a staff account in a temp data dir,
 # refuses a duplicate, a short password, and refuses while the server runs.
 # Usage: cmake -DEXE=... -DWORK=... -P tools/run_admin_test.cmake
+# A process that is always alive: the Windows System process, or init elsewhere.
+if(CMAKE_HOST_WIN32)
+  set(LIVE_PID 4)
+else()
+  set(LIVE_PID 1)
+endif()
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 file(WRITE "${WORK}/pw.txt" "staffpass123\nstaffpass123\n")
@@ -44,8 +50,8 @@ execute_process(COMMAND "${EXE}" --data "${WORK}" add-staff stale.staff "Stale L
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "a stale lock (dead PID) must not block add-staff")
 endif()
-file(WRITE "${WORK}/server.lock" "4
-")  # PID 4 is always alive
+file(WRITE "${WORK}/server.lock" "${LIVE_PID}
+")
 execute_process(COMMAND "${EXE}" --data "${WORK}" add-staff locked.staff "Locked"
                 INPUT_FILE "${WORK}/pw.txt" OUTPUT_VARIABLE out ERROR_VARIABLE out RESULT_VARIABLE rc)
 if(rc EQUAL 0)
@@ -86,7 +92,7 @@ foreach(case "1000000000000030;other@example.com;driver.txt;student ID"
     message(FATAL_ERROR "add-person: expected failure for ${label}")
   endif()
 endforeach()
-file(WRITE "${WORK}/server.lock" "4
+file(WRITE "${WORK}/server.lock" "${LIVE_PID}
 ")
 execute_process(COMMAND "${EXE}" --data "${WORK}" --config "${WORK}/config" add-person 3000000000000001 locked@example.com
                 INPUT_FILE "${WORK}/driver.txt" OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE rc)
