@@ -68,6 +68,17 @@ Reservation* rlUnlink(ReservationList& list, int id) {
     return cur;
 }
 
+Reservation* rlUnlinkAfter(ReservationList& list, Reservation* prev) {
+    Reservation* cur = prev == nullptr ? list.head : prev->next;
+    if (cur == nullptr) return nullptr;
+    if (prev == nullptr) list.head = cur->next;
+    else prev->next = cur->next;
+    if (list.tail == cur) list.tail = prev;
+    cur->next = nullptr;
+    list.size--;
+    return cur;
+}
+
 bool rlDelete(ReservationList& list, int id) {
     Reservation* node = rlUnlink(list, id);
     if (node == nullptr) return false;

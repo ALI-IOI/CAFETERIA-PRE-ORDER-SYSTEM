@@ -378,11 +378,15 @@ static void rollover(Cafeteria& caf, int newDay) {
         Reservation* r = qDequeue(caf.reminders);
         if (r->status == ResStatus::Ready) qEnqueue(caf.reminders, r);
     }
+    // One pass, keeping the previous node, so each move is O(1): O(n) in all.
+    Reservation* prev = nullptr;
     Reservation* r = caf.reservations.head;
     while (r != nullptr) {
         Reservation* next = r->next;
         if (r->day < newDay && r->status != ResStatus::Ready) {
-            rlAppendNode(caf.archive, rlUnlink(caf.reservations, r->id));
+            rlAppendNode(caf.archive, rlUnlinkAfter(caf.reservations, prev));
+        } else {
+            prev = r;
         }
         r = next;
     }
