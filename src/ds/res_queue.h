@@ -12,6 +12,9 @@ struct ResQueue {
     int front;            // index of the first element
     int rear;             // index where the next element will be written
     int count;
+    ResQueue() = default;
+    ResQueue(const ResQueue&) = delete;  // owns `slots`: a copy would free them twice
+    ResQueue& operator=(const ResQueue&) = delete;
 };
 
 // Allocates the slot array. Returns false for capacity <= 0.

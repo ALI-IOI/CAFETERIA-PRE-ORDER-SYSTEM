@@ -30,6 +30,9 @@ struct UserList {
     User* head;
     User* tail;
     int count;
+    UserList() = default;
+    UserList(const UserList&) = delete;  // owns its nodes: a copy would free them twice
+    UserList& operator=(const UserList&) = delete;
 };
 
 void ulInit(UserList& list);
@@ -51,6 +54,9 @@ struct UniList {
     UniEntry* head;
     UniEntry* tail;
     int count;
+    UniList() = default;
+    UniList(const UniList&) = delete;  // owns its nodes: a copy would free them twice
+    UniList& operator=(const UniList&) = delete;
 };
 
 void uniInit(UniList& list);

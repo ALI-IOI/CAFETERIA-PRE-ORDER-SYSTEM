@@ -43,6 +43,9 @@ struct Session {
 struct SessionList {
     Session* head;
     int count;
+    SessionList() = default;
+    SessionList(const SessionList&) = delete;  // owns its nodes: a copy would free them twice
+    SessionList& operator=(const SessionList&) = delete;
 };
 
 struct AuthState {
