@@ -39,7 +39,10 @@ bool validImageFileName(const std::string& name) {
 }
 
 bool validProductPictureName(const std::string& name) {
-    const std::string pre = "product-", ext = ".png";
+    const std::string pre = "product-";
+    // .svg: the drawings shipped now; .png: the names older menus were saved with.
+    std::string ext = name.size() > 4 ? name.substr(name.size() - 4) : "";
+    if (ext != ".svg" && ext != ".png") return false;
     if (name.size() <= pre.size() + ext.size() || name.size() > 64) return false;
     if (name.compare(0, pre.size(), pre) != 0 || name.compare(name.size() - ext.size(), ext.size(), ext) != 0) return false;
     for (size_t i = pre.size(); i < name.size() - ext.size(); i++) {
@@ -47,6 +50,10 @@ bool validProductPictureName(const std::string& name) {
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
     }
     return true;
+}
+
+std::string productPictureFile(const std::string& name) {
+    return name.substr(0, name.size() - 4) + ".svg";
 }
 
 bool storeItemImage(const std::string& dataDir, int itemIndex, const std::string& bytes, const std::string& oldFile,
