@@ -394,6 +394,19 @@ static void rollover(Cafeteria& caf, int newDay) {
     caf.nextToken = 1;  // tokens start again each day
 }
 
+int ordersAhead(const Cafeteria& caf, const Reservation* r) {
+    if (r == nullptr || r->status != ResStatus::Reserved || r->itemIndex < 0 || r->itemIndex >= MAX_MENU_ITEMS)
+        return -1;
+    const ResQueue& q = caf.cooking[r->itemIndex];
+    int ahead = 0;
+    for (int i = 0; i < q.count; i++) {
+        const Reservation* x = qAt(q, i);
+        if (x == r) return ahead;
+        if (x->status == ResStatus::Reserved) ahead++;
+    }
+    return -1;
+}
+
 void cafEnsureToday(Cafeteria& caf) {
     int today = dayKeyOf(caf.clock->now());
     if (today != caf.currentDay) rollover(caf, today);

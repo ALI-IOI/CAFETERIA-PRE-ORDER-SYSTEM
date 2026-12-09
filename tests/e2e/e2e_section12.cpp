@@ -523,6 +523,8 @@ static int realMain(int argc, char** argv) {
     res = reserveRes(s[12], TEHARI, "1");
     std::string s12Id = std::to_string(jsonInt(res, "id"));
     s[11].post("/api/reservations/cancel", {{"id", s11Id}});
+    r = s[12].get("/api/reservations/mine");
+    check(has(body(r), "\"ahead\":2"), "queue: s12 sees 2 orders ahead (orpheus, teacher; s11 cancelled)", body(r));
 
     // ---- cutoff boundary: advance the fake clock 08:00 -> 09:59 -> 10:00 ---------------------
     r = staff.post("/api/dev/advance", {{"minutes", "119"}});

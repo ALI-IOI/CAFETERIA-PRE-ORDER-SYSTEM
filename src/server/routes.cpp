@@ -252,6 +252,7 @@ static void writeReservation(Json& j, const Cafeteria& caf, const Reservation* r
     j.key("tokenText").value(r->token > 0 ? tokenText(r->token) : "");
     j.key("price").value(r->priceTaka).key("discount").value(r->discountTaka).key("coupon").value(r->coupon);
     if (withUser) j.key("user").value(r->user);
+    else j.key("ahead").value(ordersAhead(caf, r));  // -1: not waiting in a cooking queue
     j.endObject();
 }
 
