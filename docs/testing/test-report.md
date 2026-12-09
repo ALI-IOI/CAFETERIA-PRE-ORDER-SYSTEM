@@ -1,17 +1,17 @@
 # Test report — proposal section 12
 
-**Date:** 2026-11-09 (re-run after order tokens, the "chili and rice" redesign, teachers' specials and coupons) · **Build:** MinGW-w64 g++ 13.1, `-Wall -Wextra`, 0 warnings
+**Date:** 2026-12-09 (first run of this report 2026-11-09, after order tokens, the "chili and rice" redesign, teachers' specials and coupons; re-run after the December security review: login throttling, queue position, staff terminal behind the proxy) · **Build:** MinGW-w64 g++ 13.1, `-Wall -Wextra`, 0 warnings
 **Run:** `ctest --test-dir build --output-on-failure`
 
 | Suite | What it is | Result |
 |---|---|---|
-| `unit_tests` | 256 unit tests: data structures (incl. linked-list merge sort), rules, storage, auth, email, lock file, waitlist, email retry, menu items, tray, pictures, order history, password change, university staff, staff computer list, login lockout with parallel guesses, code resend cooldown, session cap, order tokens, teachers' specials, coupons, the staff order list (fake clock) | **256 / 256 pass** |
+| `unit_tests` | 277 unit tests: data structures (incl. linked-list merge sort), rules, storage, auth, email, lock file, waitlist, email retry, menu items, tray, pictures, order history, password change, university staff, staff computer list, login throttling (growing waits per address and per account + address, an account-wide wait that skips addresses the account signed in from, IPv6 counted per /64, parallel guesses), per-address flood limit, code resend cooldown, session cap, order tokens, teachers' specials, coupons, the staff order list, queue position, owning structures that cannot be copied (fake clock) | **277 / 277 pass** |
 | `no_stl_guard` | Fails the build if `vector/list/queue/stack/deque/map/set/array` appear in `src/ds`, `src/core`, `src/auth`, `src/storage`, `src/console`, `src/email` | **pass** (proven to fail on an injected `#include <vector>`) |
 | `console_demo` | Scripted run of the stage-2 console program, checks the transcript | **pass** |
 | `admin_tool` | `add-staff` and `add-person`: hashed, duplicate/short/mismatched password refused, a student ID refused for `add-person`, refused while a live server holds the lock, allowed with a stale lock | **pass** |
 | `contrast_check`, `hex_colors_only`, `page_rules` | Every text and control colour pair against WCAG 2.2; colours in hex only; type scale, corners, shadows and motion rules on every page | **pass** |
 | `thread_exit_stress` | 640 short-lived client threads against an in-process HTTP server (guards the MinGW thread-exit crash fix below) | **pass** |
-| `e2e_section12` | Starts the real server (fake clock, temp data, email outbox), drives it over HTTP, crashes and restarts it; also headers, Windows path spellings, the dev clock's Host check, parallel wrong passwords, tokens, teachers' specials, coupons, the staff order list | **148 / 148 checks pass** |
+| `e2e_section12` | Starts the real server (fake clock, temp data, email outbox), drives it over HTTP, crashes and restarts it; also headers, Windows path spellings, the dev clock's Host check, parallel wrong passwords, tokens, teachers' specials, coupons, the staff order list, orders ahead in the queue, the staff terminal behind `--behind-https` | **152 / 152 checks pass** |
 
 Raw output: [ctest_summary.txt](ctest_summary.txt), [unit_tests_output.txt](unit_tests_output.txt),
 [e2e_section12_output.txt](e2e_section12_output.txt).
@@ -28,7 +28,7 @@ Raw output: [ctest_summary.txt](ctest_summary.txt), [unit_tests_output.txt](unit
 | 6 | Ready emails in FIFO order, cancelled skipped | E2E `12.6 ready emails in FIFO order, cancelled skipped` (order orpheus → teacher → s12 → s3, s11 cancelled gets nothing); unit `ready_emails_in_fifo_order`, `ready_skips_cancelled`, `ready_batch_stops_at_portion_count` | Pass |
 | 7 | Hourly reminders, stop when collected, expiry email at end of window | E2E: 6 reminders in the 7 h window, none after collection, 1 expiry; unit `seven_hour_window_gives_6_reminders_then_expiry`, `collected_stops_reminders`, `reminders_interleave_in_due_order_for_two_items` | Pass |
 | 8 | Queue empty/full, stack empty/full, undo a staff action | Unit `queue_dequeue_empty_returns_null`, `queue_peek_empty_returns_null`, `queue_enqueue_full_returns_false_and_keeps_contents`, `queue_wraparound_after_dequeues`, `queue_full_rejects_reservation`, `stack_pop_empty_returns_false`, `stack_push_full_returns_false_top_unchanged`, `stack_full_action_applies_but_not_recorded`, `undo_is_lifo_across_three_actions`, `undo_blocked_when_limit_now_below_reserved`; console demo "Nothing to undo"; E2E `12.8 undo restores Lays stock`, `stack empty after restart` | Pass |
-| 9 | Invalid input: negative quantities, very long text, special characters, wrong passwords | E2E `12.9 *` (negative / non-numeric quantity, unknown item, 5000-char email, `<script>` login, SQL-style search text, `25:99` time, 5 wrong passwords → locked); unit `negative_and_non_numeric_quantity`, `long_text_over_limit`, `pipe_and_newline_rejected`, `lockout_after_5_failures_then_unlock_after_15min`, `header_injection_newline_in_subject_rejected` | Pass |
+| 9 | Invalid input: negative quantities, very long text, special characters, wrong passwords | E2E `12.9 *` (negative / non-numeric quantity, unknown item, 5000-char email, `<script>` login, SQL-style search text, `25:99` time, 5 wrong passwords → that address must wait, even with the right password); unit `negative_and_non_numeric_quantity`, `long_text_over_limit`, `pipe_and_newline_rejected`, `five_failures_make_the_same_address_wait`, `header_injection_newline_in_subject_rejected` | Pass |
 | 10 | Restart restores menu, users, reservations | E2E: process killed at 12:00 mid-window and restarted — users, reservations, limits restored, stack empty, reminders resume with no duplicate "ready" email, expiry at 17:00; unit `restart_rebuilds_cooking_queue_skipping_cancelled`, `restart_rebuilds_reminder_queue_in_due_order`, `ready_item_expired_during_downtime_expires_on_first_tick`, `restart_next_day_runs_rollover`, `ids_continue_after_archive`, `corrupt_line_reports_line_number_and_refuses_start` | Pass |
 
 ## Review-focus cases (beyond section 12)
@@ -79,7 +79,7 @@ Raw output: [ctest_summary.txt](ctest_summary.txt), [unit_tests_output.txt](unit
 |---|---|---|
 | Merge sort on the linked list | unit `test_reservation_sort.cpp` (5): empty and single, newest day then later time first, ties broken by higher id, already sorted and reversed input, 1,000-node list keeps every node and the tail | Pass |
 | History file | unit `test_history.cpp` (4): only that person's orders, newest first; missing file is empty; damaged line reported; after midnight it holds yesterday's orders | Pass |
-| Password change | unit `change_password_*` (3): other sessions signed out, wrong current password counts toward lockout, weak or unchanged new password refused | Pass |
+| Password change | unit `change_password_*` (3): other sessions signed out, wrong current passwords make the next try wait, weak or unchanged new password refused | Pass |
 | End to end | E2E `history:` / `account:` checks (8): yesterday's orders listed after midnight, newest first, only your own, needs a login; wrong current password refused; changed password keeps this session; old password stops working; staff refused (they use the admin tool) | Pass |
 | Pages | Browser check: "Order history" table under My reservations; My account shows the university details and changes the password (mismatch, wrong current, success messages); logged-out visitors are redirected | Pass |
 

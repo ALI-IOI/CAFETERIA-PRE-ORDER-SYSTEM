@@ -39,6 +39,7 @@ PASS waitlist: a cancellation gives the portion to the first person waiting, wit
 PASS waitlist: promoted person now holds the reservation; portion used once
 PASS review: concurrent_last_portion (10 at once, 1 left)
 PASS waitlist: s6 joins the sold-out Khichuri waitlist
+PASS queue: s12 sees 2 orders ahead (orpheus, teacher; s11 cancelled)
 PASS setup: clock at 09:59
 PASS 12.4 reservation at 09:59 accepted
 PASS 12.4 reservation at 10:00 (cutoff) rejected
@@ -75,7 +76,7 @@ PASS 12.9 unknown item rejected
 PASS 12.9 very long text rejected
 PASS 12.9 special characters handled safely
 PASS 12.9 invalid time setting rejected
-PASS 12.9 wrong passwords lock the account
+PASS 12.9 wrong passwords make that address wait, even with the right password
 PASS staff change cutoff to 18:00
 PASS reservation allowed again after cutoff moved
 PASS setup: restart with the email outbox blocked
@@ -87,10 +88,10 @@ PASS hardening: the dev clock refuses a foreign Host (DNS rebinding) and proxied
 PASS hardening: a second code request within a minute sends no email and says so
 PASS hardening: the first password still completes the registration
 PASS hardening: an 11th login signs out the oldest session, never refuses
-PASS hardening: parallel wrong passwords still lock the account
+PASS hardening: parallel wrong passwords still hit the throttle
 PASS hardening: other requests are served while passwords are checked
 PASS redesign: public_info_without_login
-PASS redesign: staff adds an item
+PASS redesign: staff adds an item after the 24 seed items
 PASS redesign: staff_adds_item_student_sees_it (with price)
 PASS redesign: upload_picture_then_served
 PASS redesign: non_image_upload_refused
@@ -144,9 +145,12 @@ PASS staff hidden: pages and APIs answer like a missing page
 PASS staff_hidden_case_and_path_tricks
 PASS setup: restart with an empty counter list
 PASS staff hidden: empty list prints the notice and the page opens
+PASS setup: restart behind the https proxy
+PASS staff hidden: behind the proxy the forwarded address decides
+PASS setup: restart without the proxy
 PASS theme: public info says whether orders are open
 PASS theme: one light chili-and-rice theme, no dark-mode stylesheet
 (stopping server)
 (server stopped)
 
-148 checks, 148 passed, 0 failed
+152 checks, 152 passed, 0 failed
