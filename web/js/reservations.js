@@ -6,6 +6,13 @@ function dayText(day) {
   return s.slice(6, 8) + "/" + s.slice(4, 6) + "/" + s.slice(0, 4);
 }
 
+// Place in the dish's cooking queue; the server sends -1 when the dish is not waiting there.
+function queueNote(ahead) {
+  if (typeof ahead !== "number" || ahead < 0) return "";
+  const text = ahead === 0 ? "Next to be cooked" : ahead === 1 ? "1 order ahead of you" : ahead + " orders ahead of you";
+  return el("span", { class: "hint" }, text);
+}
+
 let shownStatus = null;  // code -> status at the last draw, so a change can fade in
 
 async function load() {
@@ -57,7 +64,7 @@ async function load() {
       el("td", { class: "num" }, res.quantity),
       // ready orders from yesterday stay in this list, so every time carries its date
       el("td", {}, dayText(res.day).slice(0, 5) + " " + res.reservedAt),
-      el("td", {}, statusChip(res.status)),
+      el("td", {}, statusChip(res.status), queueNote(res.ahead)),
       el("td", {}, res.status === "Ready" ? res.freshUntil : "–"),
       el("td", {}, cancel));
   });

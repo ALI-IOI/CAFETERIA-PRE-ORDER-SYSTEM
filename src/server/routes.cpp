@@ -21,13 +21,14 @@ static const char* const IMAGE_UPLOAD_PATH = "/api/staff/items/image";
 // "/images/<file>" for an uploaded picture, "/img/products/<file>" for a product
 // picture shipped with the site, else a demo drawing by category.
 static std::string imageUrl(const MenuItem& m) {
-    if (validProductPictureName(m.imageFile)) return "/img/products/" + m.imageFile;
+    if (validProductPictureName(m.imageFile)) return "/img/products/" + productPictureFile(m.imageFile);
     if (!m.imageFile.empty()) return "/images/" + m.imageFile;
     if (m.kind == ItemKind::Fresh) return "/img/demo/bowl.svg";
     if (m.category == "Chips") return "/img/demo/chips.svg";
     if (m.category == "Soft drinks") return "/img/demo/can.svg";
     return "/img/demo/bottle.svg";
 }
+#include <chrono>
 #include <cstdlib>
 #include <condition_variable>
 #include <functional>
@@ -138,6 +139,43 @@ static void busyReply(Response& res) {
     reply(res, 503, jsonError("The server is busy checking passwords. Try again in a moment."));
 }
 
+// The address a request came from. Behind the HTTPS proxy (--behind-https) every
+// request arrives from the proxy on this computer, so the address the proxy adds
+// last to X-Forwarded-For is used instead; anything earlier in that header was
+// written by the client and is not trusted.
+static std::string clientAddress(const AppState& app, const Request& req) {
+    bool fromThisComputer = req.remote_addr == "127.0.0.1" || req.remote_addr == "::1";
+    if (!app.secureCookies || !fromThisComputer || !req.has_header("X-Forwarded-For")) return req.remote_addr;
+    std::string all = req.get_header_value("X-Forwarded-For");
+    size_t comma = all.rfind(',');
+    std::string last = comma == std::string::npos ? all : all.substr(comma + 1);
+    size_t b = last.find_first_not_of(' '), e = last.find_last_not_of(' ');
+    return b == std::string::npos ? req.remote_addr : last.substr(b, e - b + 1);
+}
+
+// Each address may start FLOOD_BURST password checks at once and FLOOD_PER_SECOND
+// more each second; past that it is refused (429) before it can take a hash slot,
+// so one address cannot keep the hashing queue full for everyone else.
+static const int FLOOD_ADDRESSES = 4096;
+static const double FLOOD_BURST = 30, FLOOD_PER_SECOND = 2;
+static std::mutex g_floodMu;
+static BucketTable g_flood;
+
+static bool floodAllowed(const AppState& app, const Request& req) {
+    long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+    std::lock_guard<std::mutex> lock(g_floodMu);
+    if (g_flood.slots == nullptr) btInit(g_flood, FLOOD_ADDRESSES, FLOOD_BURST, FLOOD_PER_SECOND);
+    return btTake(g_flood, addressKey(clientAddress(app, req)), nowMs);
+}
+
+// Retry-After: the whole seconds until the bucket holds a token again.
+static void floodReply(Response& res) {
+    res.set_header("Retry-After", std::to_string((int)(1.0 / FLOOD_PER_SECOND + 0.999)));
+    reply(res, 429, jsonError("Too many requests from your network. Please wait a minute and try again."));
+}
+
 static std::string param(const Request& req, const char* name) {
     return req.has_param(name) ? req.get_param_value(name) : "";
 }
@@ -216,6 +254,7 @@ static void writeReservation(Json& j, const Cafeteria& caf, const Reservation* r
     j.key("tokenText").value(r->token > 0 ? tokenText(r->token) : "");
     j.key("price").value(r->priceTaka).key("discount").value(r->discountTaka).key("coupon").value(r->coupon);
     if (withUser) j.key("user").value(r->user);
+    else j.key("ahead").value(ordersAhead(caf, r));  // -1: not waiting in a cooking queue
     j.endObject();
 }
 
@@ -254,6 +293,7 @@ static void routeAuth(httplib::Server& svr, AppState& app) {
 
     svr.Post("/api/register", [&](const Request& req, Response& res) {
         const std::string email = param(req, "email"), id = param(req, "id"), pw = param(req, "password");
+        if (!floodAllowed(app, req)) return floodReply(res);
         HashSlot slot;
         if (!slot.entered) return busyReply(res);
         bool checked = false;
@@ -296,12 +336,13 @@ static void routeAuth(httplib::Server& svr, AppState& app) {
 
     auto doLogin = [&](const Request& req, Response& res, bool staffPortal) {
         const std::string login = param(req, staffPortal ? "login" : "email"), password = param(req, "password");
+        if (!floodAllowed(app, req)) return floodReply(res);
         HashSlot slot;
         if (!slot.entered) return busyReply(res);
         LoginTicket t;
         bool begun = false;
         handle(app, req, res, Access::Public, [&](Ctx& c) {
-            AuthResult r = loginBegin(c.app.auth, login, password, staffPortal, t);
+            AuthResult r = loginBegin(c.app.auth, login, password, staffPortal, t, clientAddress(c.app, c.req));
             c.changed = true;  // failed-login counters
             if (r != AuthResult::Ok) fail(c, httpStatus(r), authMessage(r));
             else begun = true;
@@ -1291,7 +1332,7 @@ void registerRoutes(httplib::Server& svr, AppState& app, bool devRoutes) {
     svr.set_pre_routing_handler([&](const Request& req, Response& res) {
         // First: outside the cafeteria's own computers the staff terminal does not
         // exist - the same empty 404 httplib gives for a missing page.
-        if (isStaffPath(req.path) && !staffComputerAllowed(app.staffComputers, req.remote_addr)) {
+        if (isStaffPath(req.path) && !staffComputerAllowed(app.staffComputers, clientAddress(app, req))) {
             res.status = 404;
             if (req.has_header("Content-Length") || req.has_header("Transfer-Encoding"))
                 res.set_header("Connection", "close");  // the body is left unread

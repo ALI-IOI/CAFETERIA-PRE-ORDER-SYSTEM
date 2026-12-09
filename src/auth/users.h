@@ -9,6 +9,10 @@ enum class Role { Student, Teacher, Staff, Employee };  // Staff = cafeteria sta
 const char* roleName(Role r);
 bool roleFromName(const std::string& name, Role& out);
 
+// Addresses an account remembers it signed in from (memory only): guesses from
+// elsewhere cannot hold the owner up there with the account-wide wait.
+const int KNOWN_ADDRESSES = 4;
+
 struct User {
     std::string login;         // lower-case university email, or staff login name
     std::string universityId;  // empty for staff
@@ -23,6 +27,8 @@ struct User {
     time_t codeExpires;
     int codeAttempts;
     time_t lastCodeSent;       // when the last verification code was sent (memory only; 0 = none)
+    std::string knownAddresses[KNOWN_ADDRESSES];  // signed in from these (memory only; "" = unused)
+    int knownNext;                                // the slot the next new address replaces
     User* next;
 };
 
@@ -30,6 +36,9 @@ struct UserList {
     User* head;
     User* tail;
     int count;
+    UserList() = default;
+    UserList(const UserList&) = delete;  // owns its nodes: a copy would free them twice
+    UserList& operator=(const UserList&) = delete;
 };
 
 void ulInit(UserList& list);
@@ -51,6 +60,9 @@ struct UniList {
     UniEntry* head;
     UniEntry* tail;
     int count;
+    UniList() = default;
+    UniList(const UniList&) = delete;  // owns its nodes: a copy would free them twice
+    UniList& operator=(const UniList&) = delete;
 };
 
 void uniInit(UniList& list);

@@ -1,5 +1,9 @@
 #pragma once
+#ifdef __EMSCRIPTEN__
+#include "wasm/httplib_wasm_shim.h"  // browser demo: no sockets
+#else
 #include "httplib.h"
+#endif
 #include "server/app.h"
 
 // Registers every /api route, the page guards and the security headers.

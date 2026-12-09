@@ -87,6 +87,14 @@ TEST(valid_image_file_names) {
     CHECK(!validImageFileName("product-pepsi.png"));  // never deleted as an uploaded picture
 }
 
+// The shipped pictures are SVG drawings; menus saved with the old .png names still find them.
+TEST(product_pictures_are_svg_and_old_png_names_still_work) {
+    CHECK(validProductPictureName("product-cola.svg"));
+    CHECK(!validProductPictureName("product-cola.svgz"));
+    CHECK_EQ(productPictureFile("product-cola.svg"), std::string("product-cola.svg"));
+    CHECK_EQ(productPictureFile("product-cola.png"), std::string("product-cola.svg"));
+}
+
 TEST(write_failure_message_has_no_server_path) {
     std::string dir = freshDataDir("img_blocked");
     std::ofstream(dir + "/images") << "a file where the folder should be";

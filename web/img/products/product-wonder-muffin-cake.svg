@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200" role="img" aria-label="Drawing of a cupcake: Wonder Muffin Cake">
+  <path d="M110 92h80l-10 48h-60z" fill="#2F6B3C" stroke="#2A1410" stroke-width="2"/><path d="M122 96l4 40M150 96v40M178 96l-4 40" stroke="#2A1410" stroke-width="2"/><path d="M106 92c0-30 20-48 44-48s44 18 44 48z" fill="#FBE3C8" stroke="#2A1410" stroke-width="2"/><circle cx="150" cy="40" r="7" fill="#B42318" stroke="#2A1410" stroke-width="2"/>
+  <text x="150" y="172" text-anchor="middle" font-family="Georgia, serif" font-size="15" fill="#2A1410">Wonder Muffin Cake</text>
+</svg>

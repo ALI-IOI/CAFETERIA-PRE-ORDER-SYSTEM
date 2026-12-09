@@ -5,6 +5,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -26,7 +27,7 @@ static bool processAlive(long long pid) {
     CloseHandle(h);
     return alive;
 #else
-    return kill((pid_t)pid, 0) == 0;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;  // EPERM: it exists, under another user
 #endif
 }
 

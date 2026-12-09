@@ -7,6 +7,13 @@
 #include <fstream>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
 #endif
 
 bool loadSmtpConfig(const std::string& path, SmtpConfig& cfg, std::string& err) {
@@ -118,12 +125,33 @@ static std::string quoteArg(const std::string& s) {
     return "\"" + s + "\"";  // inputs are validated: no quotes, spaces in paths only
 }
 
-std::string buildCurlCommandLine(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath,
-                                 const std::string& curlConfigPath) {
-    return quoteArg(cfg.curlPath) + " --silent --show-error --ssl-reqd --max-time 60" + " --url " +
-           quoteArg("smtps://" + cfg.host + ":" + std::to_string(cfg.port)) + " --mail-from " +
-           quoteArg(cfg.sender) + " --mail-rcpt " + quoteArg(to) + " --upload-file " + quoteArg(messagePath) +
-           " -K " + quoteArg(curlConfigPath);
+void buildCurlArgs(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath,
+                   std::string (&args)[CURL_ARGS]) {
+    const std::string list[CURL_ARGS] = {cfg.curlPath,
+                                         "--silent",
+                                         "--show-error",
+                                         "--ssl-reqd",
+                                         "--max-time",
+                                         "60",
+                                         "--url",
+                                         "smtps://" + cfg.host + ":" + std::to_string(cfg.port),
+                                         "--mail-from",
+                                         cfg.sender,
+                                         "--mail-rcpt",
+                                         to,
+                                         "--upload-file",
+                                         messagePath,
+                                         "-K",
+                                         "-"};
+    for (int i = 0; i < CURL_ARGS; i++) args[i] = list[i];
+}
+
+std::string buildCurlCommandLine(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath) {
+    std::string args[CURL_ARGS];
+    buildCurlArgs(cfg, to, messagePath, args);
+    std::string cmd = quoteArg(args[0]);
+    for (int i = 1; i < CURL_ARGS; i++) cmd += " " + (args[i][0] == '-' ? args[i] : quoteArg(args[i]));
+    return cmd;
 }
 
 SmtpCurlSender::SmtpCurlSender(const SmtpConfig& cfg, const std::string& tmpDir)
@@ -142,6 +170,113 @@ static std::string curlConfigEscape(const std::string& s) {
     return out;
 }
 
+// The curl config is a few hundred bytes; this bounds it. On Windows curl is
+// started before the config is written, so it may be bigger than the pipe's
+// buffer. Elsewhere it is written first, into a pipe that holds at least 16 KB.
+static const size_t MAX_CURL_INPUT = 16000;
+static const int CURL_WAIT_SECONDS = 90;
+
+#ifdef _WIN32
+// Runs curl (no shell: CreateProcess starts it directly) with `input` on its
+// standard input. True when it exits with 0 within CURL_WAIT_SECONDS.
+static bool runCurl(const SmtpConfig& cfg, const std::string& to, const std::string& msgPath,
+                    const std::string& input) {
+    if (input.size() > MAX_CURL_INPUT) return false;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
+    HANDLE readEnd, writeEnd;
+    if (!CreatePipe(&readEnd, &writeEnd, &sa, 0)) return false;
+    SetHandleInformation(writeEnd, HANDLE_FLAG_INHERIT, 0);
+    // curl inherits the pipe's read end and nothing else this process has open.
+    bool started = false, ok = false;
+    PROCESS_INFORMATION pi = {};
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    char* attrBuf = new char[size];
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)attrBuf;
+    if (InitializeProcThreadAttributeList(attrs, 1, 0, &size)) {
+        if (UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &readEnd, sizeof readEnd, nullptr,
+                                      nullptr)) {
+            STARTUPINFOEXA si = {};
+            si.StartupInfo.cb = sizeof si;
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = readEnd;
+            si.lpAttributeList = attrs;
+            std::string cmd = buildCurlCommandLine(cfg, to, msgPath);
+            started = CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE,
+                                     CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                     &si.StartupInfo, &pi) != 0;
+        }
+        DeleteProcThreadAttributeList(attrs);
+    }
+    delete[] attrBuf;
+    // Only curl holds the read end now: if it exits without reading, the write
+    // below fails instead of waiting for a reader that will never come.
+    CloseHandle(readEnd);
+    if (!started) {
+        CloseHandle(writeEnd);
+        return false;
+    }
+    DWORD written = 0;
+    bool wrote = WriteFile(writeEnd, input.data(), (DWORD)input.size(), &written, nullptr) && written == input.size();
+    CloseHandle(writeEnd);  // curl reads the config, then end of input
+    if (WaitForSingleObject(pi.hProcess, CURL_WAIT_SECONDS * 1000) == WAIT_OBJECT_0) {
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        ok = wrote && code == 0;
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return ok;
+}
+#else
+// Runs curl (no shell: posix_spawnp starts it directly, found on PATH) with `input`
+// on its standard input. True when it exits with 0 within CURL_WAIT_SECONDS.
+static bool runCurl(const SmtpConfig& cfg, const std::string& to, const std::string& msgPath,
+                    const std::string& input) {
+    if (input.size() > MAX_CURL_INPUT) return false;
+    std::string args[CURL_ARGS];
+    buildCurlArgs(cfg, to, msgPath, args);
+    char* argv[CURL_ARGS + 1];
+    for (int i = 0; i < CURL_ARGS; i++) argv[i] = &args[i][0];
+    argv[CURL_ARGS] = nullptr;
+
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);  // only the copy made into stdin reaches curl
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    bool wrote = write(fds[1], input.data(), input.size()) == (ssize_t)input.size();
+    close(fds[1]);  // curl reads the config, then end of input
+    if (!wrote) {
+        close(fds[0]);
+        return false;
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[0], 0);
+    pid_t pid;
+    int rc = posix_spawnp(&pid, argv[0], &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[0]);
+    if (rc != 0) return false;
+
+    int status = 0;
+    for (int tenths = 0;; tenths++) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (r < 0) return false;
+        if (tenths >= CURL_WAIT_SECONDS * 10) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+        struct timespec tenth = {0, 100000000};
+        nanosleep(&tenth, nullptr);
+    }
+}
+#endif
+
 bool SmtpCurlSender::send(const Notification& n) {
     std::string msg;
     if (!buildSmtpMessage(cfg_, n, msg)) return false;
@@ -153,33 +288,11 @@ bool SmtpCurlSender::send(const Notification& n) {
         std::lock_guard<std::mutex> lock(mu_);
         seq = ++seq_;
     }
-    std::string base = tmpDir_ + "/mail" + std::to_string(seq);
-    std::string msgPath = base + ".eml", cfgPath = base + ".cfg", err;
+    std::string msgPath = tmpDir_ + "/mail" + std::to_string(seq) + ".eml", err;
     if (!atomicWrite(msgPath, msg, err)) return false;
-    if (!atomicWrite(cfgPath, "user = \"" + curlConfigEscape(user + ":" + (pw ? pw : "")) + "\"\n", err)) {
-        std::remove(msgPath.c_str());
-        return false;
-    }
-    bool ok = false;
-#ifdef _WIN32
-    std::string cmd = buildCurlCommandLine(cfg_, n.to, msgPath, cfgPath);
-    STARTUPINFOA si = {};
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi = {};
-    // No shell is involved: CreateProcess runs curl.exe directly.
-    if (CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        if (WaitForSingleObject(pi.hProcess, 90 * 1000) == WAIT_OBJECT_0) {
-            DWORD code = 1;
-            GetExitCodeProcess(pi.hProcess, &code);
-            ok = code == 0;
-        } else {
-            TerminateProcess(pi.hProcess, 1);
-        }
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-#endif
-    std::remove(cfgPath.c_str());
+    // The login goes to curl through a pipe on its standard input (-K -), so the
+    // password is never written to a file.
+    bool ok = runCurl(cfg_, n.to, msgPath, "user = \"" + curlConfigEscape(user + ":" + (pw ? pw : "")) + "\"\n");
     std::remove(msgPath.c_str());
     return ok;
 }

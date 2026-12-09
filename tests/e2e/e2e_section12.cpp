@@ -10,15 +10,24 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
 static int g_failures = 0, g_checks = 0;
+static std::atomic<int> g_floodWaits(0);  // 429s from the flood limit that the client waited out
 static void check(bool ok, const char* name, const std::string& detail = "") {
     g_checks++;
     if (ok) {
@@ -35,9 +44,40 @@ static bool has(const std::string& s, const std::string& part) { return s.find(p
 // ---- server process ---------------------------------------------------------------
 
 struct ServerProc {
+#ifdef _WIN32
     PROCESS_INFORMATION pi = {};
+#else
+    pid_t pid = 0;
+    long exitCode = -1;  // once reaped
+#endif
     bool running = false;
 };
+
+// Waits up to ms for the process to end; true (and its exit code) once it has.
+static bool procWait(ServerProc& sp, int ms, long& code) {
+#ifdef _WIN32
+    if (WaitForSingleObject(sp.pi.hProcess, (DWORD)ms) != WAIT_OBJECT_0) return false;
+    DWORD c = 1;
+    GetExitCodeProcess(sp.pi.hProcess, &c);
+    code = (long)c;
+    return true;
+#else
+    if (!sp.running) {  // already reaped
+        code = sp.exitCode;
+        return true;
+    }
+    for (int waited = 0;; waited += 20) {
+        int status = 0;
+        if (waitpid(sp.pid, &status, WNOHANG) == sp.pid) {
+            code = sp.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            sp.running = false;  // reaped: nothing left to kill
+            return true;
+        }
+        if (waited >= ms) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+#endif
+}
 
 static int freePort() {
     httplib::Server probe;
@@ -48,11 +88,14 @@ static int freePort() {
 
 static std::string g_exe, g_root, g_work, g_data, g_config;
 static int g_port = 0;
+static bool g_behindHttps = false;  // start the server as if behind an https proxy
 
 static bool startServer(ServerProc& sp, const std::string& fakeTime) {
+#ifdef _WIN32
     std::string cmd = "\"" + g_exe + "\" --port " + std::to_string(g_port) + " --data \"" + g_data +
                       "\" --config \"" + g_config + "\" --seed \"" + g_root + "/seed\" --web \"" + g_root +
-                      "/web\" --fake-clock " + fakeTime + " --tick-seconds 0";
+                      "/web\" --fake-clock " + fakeTime + " --tick-seconds 0" +
+                      (g_behindHttps ? " --behind-https" : "");
     SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
     HANDLE log = CreateFileA((g_work + "/server.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -66,23 +109,52 @@ static bool startServer(ServerProc& sp, const std::string& fakeTime) {
                              &sp.pi) != 0;
     CloseHandle(log);
     if (!ok) return false;
+#else
+    std::string port = std::to_string(g_port), seed = g_root + "/seed", web = g_root + "/web";
+    const char* argv[] = {g_exe.c_str(), "--port", port.c_str(), "--data", g_data.c_str(), "--config",
+                          g_config.c_str(), "--seed", seed.c_str(), "--web", web.c_str(), "--fake-clock",
+                          fakeTime.c_str(), "--tick-seconds", "0", nullptr, nullptr};
+    if (g_behindHttps) argv[15] = "--behind-https";
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int log = open((g_work + "/server.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (log >= 0) {
+            dup2(log, 1);
+            dup2(log, 2);
+        }
+        execv(argv[0], (char* const*)argv);
+        _exit(127);
+    }
+    sp.pid = pid;
+#endif
     sp.running = true;
     httplib::Client c("127.0.0.1", g_port);
     for (int i = 0; i < 100; i++) {
-        if (WaitForSingleObject(sp.pi.hProcess, 0) == WAIT_OBJECT_0) return false;  // exited at start-up
+        long code;
+        if (procWait(sp, 0, code)) return false;  // exited at start-up
         auto r = c.Get("/api/health");
         if (r && r->status == 200) return true;
-        Sleep(100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     return false;
 }
 
 static void killServer(ServerProc& sp) {
-    if (!sp.running) return;
-    TerminateProcess(sp.pi.hProcess, 1);  // simulates a crash / power cut
-    WaitForSingleObject(sp.pi.hProcess, 5000);
+#ifdef _WIN32
+    if (sp.pi.hProcess == nullptr) return;
+    if (sp.running) {
+        TerminateProcess(sp.pi.hProcess, 1);  // simulates a crash / power cut
+        WaitForSingleObject(sp.pi.hProcess, 5000);
+    }
     CloseHandle(sp.pi.hProcess);
     CloseHandle(sp.pi.hThread);
+    sp.pi = {};
+#else
+    if (!sp.running) return;
+    kill(sp.pid, SIGKILL);  // simulates a crash / power cut
+    waitpid(sp.pid, nullptr, 0);
+#endif
     sp.running = false;
 }
 
@@ -98,11 +170,19 @@ struct Browser {
         cli.set_write_timeout(15, 0);
     }
 
+    // Every request here comes from 127.0.0.1, so on a fast machine the login and
+    // register calls can use up that address's flood allowance (a real-time token
+    // bucket). Like a well-behaved client, wait as the 429's Retry-After says.
     httplib::Result post(const std::string& path, const httplib::Params& params, bool withHeader = true) {
         httplib::Headers h;
         if (withHeader) h.emplace("X-Cafe", "1");
         if (!cookie.empty()) h.emplace("Cookie", cookie);
         auto r = cli.Post(path, h, params);
+        for (int tries = 0; tries < 30 && r && r->status == 429 && r->has_header("Retry-After"); tries++) {
+            g_floodWaits++;
+            std::this_thread::sleep_for(std::chrono::seconds(std::atoi(r->get_header_value("Retry-After").c_str())));
+            r = cli.Post(path, h, params);
+        }
         remember(r);
         return r;
     }
@@ -114,9 +194,10 @@ struct Browser {
         remember(r);
         return r;
     }
-    httplib::Result get(const std::string& path) {
+    httplib::Result get(const std::string& path, const std::string& forwardedFor = "") {
         httplib::Headers h;
         if (!cookie.empty()) h.emplace("Cookie", cookie);
+        if (!forwardedFor.empty()) h.emplace("X-Forwarded-For", forwardedFor);
         auto r = cli.Get(path, h);
         remember(r);
         return r;
@@ -223,12 +304,17 @@ static void writeFixtures() {
         std::ifstream lock(g_data + "/server.lock");
         unsigned long pid = 0;
         if (lock >> pid && pid > 0) {
+#ifdef _WIN32
             HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
             if (h != nullptr) {
                 TerminateProcess(h, 1);
                 WaitForSingleObject(h, 5000);
                 CloseHandle(h);
             }
+#else
+            kill((pid_t)pid, SIGKILL);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+#endif
         }
     }
     fs::remove_all(g_work);
@@ -451,6 +537,8 @@ static int realMain(int argc, char** argv) {
     res = reserveRes(s[12], TEHARI, "1");
     std::string s12Id = std::to_string(jsonInt(res, "id"));
     s[11].post("/api/reservations/cancel", {{"id", s11Id}});
+    r = s[12].get("/api/reservations/mine");
+    check(has(body(r), "\"ahead\":2"), "queue: s12 sees 2 orders ahead (orpheus, teacher; s11 cancelled)", body(r));
 
     // ---- cutoff boundary: advance the fake clock 08:00 -> 09:59 -> 10:00 ---------------------
     r = staff.post("/api/dev/advance", {{"minutes", "119"}});
@@ -538,11 +626,8 @@ static int realMain(int argc, char** argv) {
         g_port = freePort();
         ServerProc second;
         bool started = startServer(second, "2026-10-23T12:00");
-        DWORD code = STILL_ACTIVE;
-        if (second.running) {
-            WaitForSingleObject(second.pi.hProcess, 5000);
-            GetExitCodeProcess(second.pi.hProcess, &code);
-        }
+        long code = -1;
+        if (!procWait(second, 5000, code)) code = -1;
         killServer(second);
         g_port = savedPort;
         std::ifstream lk2(g_data + "/server.lock");
@@ -599,8 +684,8 @@ static int realMain(int argc, char** argv) {
         lastBody = body(r);
     }
     r = attacker.post("/api/login", {{"email", "ali@uni.example"}, {"password", PW}});
-    check(lastStatus == 423 && status(r) == 423 && has(body(r), "locked"),
-          "12.9 wrong passwords lock the account", lastBody);
+    check(lastStatus == 401 && status(r) == 423 && has(body(r), "wait"),
+          "12.9 wrong passwords make that address wait, even with the right password", lastBody + " / " + body(r));
 
     // ---- settings changed by staff -------------------------------------------------------------
     r = staff.post("/api/staff/settings", {{"key", "cutoff"}, {"value", "18:00"}});
@@ -680,7 +765,7 @@ static int realMain(int argc, char** argv) {
               "hardening: an 11th login signs out the oldest session, never refuses",
               std::to_string(status(oldest.get("/api/me"))));
 
-        // six wrong passwords at once: the lockout still holds and other requests keep moving
+        // six wrong passwords at once: the throttle still holds and other requests keep moving
         std::atomic<int> lockedReplies(0);
         std::thread guesses[6];
         for (auto& g : guesses)
@@ -698,7 +783,7 @@ static int realMain(int argc, char** argv) {
         for (auto& g : guesses) g.join();
         Browser after;
         auto locked = after.post("/api/login", {{"email", s13}, {"password", PW}});
-        check(lockedReplies >= 1 && status(locked) == 423, "hardening: parallel wrong passwords still lock the account",
+        check(lockedReplies >= 1 && status(locked) == 423, "hardening: parallel wrong passwords still hit the throttle",
               std::to_string(lockedReplies.load()) + " / " + body(locked));
         check(worstMs < 150, "hardening: other requests are served while passwords are checked",
               "slowest " + std::to_string(worstMs) + " ms");
@@ -930,14 +1015,15 @@ static int realMain(int argc, char** argv) {
     // ---- hidden staff terminal ------------------------------------------------------------
     {
         Browser guest, student;
-        student.post("/api/login", {{"email", "orpheus@uni.example"}, {"password", PW}});
-        bool noLinks = true;
-        std::string where;
+        auto sl = student.post("/api/login", {{"email", "orpheus@uni.example"}, {"password", PW}});
+        bool noLinks = status(sl) == 200;
+        std::string where = noLinks ? "" : "login=" + std::to_string(status(sl)) + " " + body(sl) + " ";
         for (const char* page : {"/", "/login.html", "/register.html"})
-            if (has(body(guest.get(page)), "/staff/")) noLinks = false, where += page;
+            if (has(body(guest.get(page)), "/staff/")) noLinks = false, where += std::string(page) + " links ";
         for (const char* page : {"/menu.html", "/reservations.html", "/account.html"}) {
             auto pr = student.get(page);
-            if (status(pr) != 200 || has(body(pr), "/staff/")) noLinks = false, where += page;
+            if (status(pr) != 200 || has(body(pr), "/staff/"))
+                noLinks = false, where += std::string(page) + "=" + std::to_string(status(pr)) + " ";
         }
         check(noLinks, "staff hidden: no public page links to /staff/", where);
         // The staff pages' own scripts live under /staff/ too, so they are hidden with them.
@@ -982,6 +1068,23 @@ static int realMain(int argc, char** argv) {
         check(has(log, "NOTICE: config/staff_computers.txt is empty - the staff terminal opens only on this computer.") &&
                   status(guest.get("/staff/login.html")) == 200,
               "staff hidden: empty list prints the notice and the page opens");
+
+        // Behind the https proxy every request comes from this computer; the staff
+        // terminal must go by the address the proxy forwards, not by 127.0.0.1.
+        killServer(server);
+        std::ofstream(g_config + "/staff_computers.txt") << "# only the counter PC\n10.20.30.40\n";
+        g_behindHttps = true;
+        check(startServer(server, "2026-10-24T09:00"), "setup: restart behind the https proxy");
+        int counter = status(guest.get("/staff/login.html", "10.20.30.40"));
+        int other = status(guest.get("/staff/login.html", "10.9.9.9"));
+        int noHeader = status(guest.get("/staff/login.html"));
+        check(counter == 200 && other == 404 && noHeader == 404,
+              "staff hidden: behind the proxy the forwarded address decides",
+              std::to_string(counter) + " " + std::to_string(other) + " " + std::to_string(noHeader));
+        killServer(server);
+        g_behindHttps = false;
+        std::ofstream(g_config + "/staff_computers.txt") << "# no counter PCs listed yet\n";
+        check(startServer(server, "2026-10-24T09:00"), "setup: restart without the proxy");
     }
 
     // ---- eggshell theme ---------------------------------------------------------------------
@@ -1008,6 +1111,7 @@ static int realMain(int argc, char** argv) {
     killServer(server);
     std::printf("(server stopped)\n");
     std::fflush(stdout);
+    if (g_floodWaits > 0) std::printf("(waited out the login flood limit %d time(s))\n", g_floodWaits.load());
     std::printf("\n%d checks, %d passed, %d failed\n", g_checks, g_checks - g_failures, g_failures);
     std::fflush(stdout);
     return g_failures;

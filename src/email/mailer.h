@@ -33,6 +33,9 @@ struct RetryQueue {
     RetryItem* head;
     RetryItem* tail;
     int count;
+    RetryQueue() = default;
+    RetryQueue(const RetryQueue&) = delete;  // owns its nodes: a copy would free them twice
+    RetryQueue& operator=(const RetryQueue&) = delete;
 };
 
 void rqInit(RetryQueue& q);

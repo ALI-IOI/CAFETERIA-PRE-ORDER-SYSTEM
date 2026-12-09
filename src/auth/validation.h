@@ -14,6 +14,8 @@ const int MAX_UNI_ID_LEN = 20;
 std::string toLower(const std::string& s);
 bool validEmail(const std::string& s);
 std::string emailDomain(const std::string& email);  // lower-case part after '@'
+// For logs: "alice@uni.example" -> "a***@uni.example"; anything else -> "***".
+std::string redactEmail(const std::string& email);
 bool validUniversityId(const std::string& s);       // digits only
 bool validName(const std::string& s);               // 1..60, no '|' or control chars
 bool validPassword(const std::string& s);           // 8..128, no control chars

@@ -30,6 +30,9 @@ struct ReservationList {
     Reservation* tail;
     int size;
     int nextId;
+    ReservationList() = default;
+    ReservationList(const ReservationList&) = delete;  // owns its nodes: a copy would free them twice
+    ReservationList& operator=(const ReservationList&) = delete;
 };
 
 void rlInit(ReservationList& list);
@@ -46,6 +49,10 @@ Reservation* rlFindById(const ReservationList& list, int id);
 // Unlinks the node without freeing it (so it can be moved to another list).
 // Returns nullptr when the ID is not in the list.
 Reservation* rlUnlink(ReservationList& list, int id);
+
+// Unlinks the node after `prev` (the head when prev is nullptr) without freeing
+// it. O(1): for walks that keep the previous node. nullptr when there is none.
+Reservation* rlUnlinkAfter(ReservationList& list, Reservation* prev);
 
 // Unlinks and frees the node. Returns false when the ID is not in the list.
 bool rlDelete(ReservationList& list, int id);

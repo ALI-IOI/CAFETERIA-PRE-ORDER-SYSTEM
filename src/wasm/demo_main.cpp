@@ -14,7 +14,7 @@
 //   - demo accounts are created on the first visit.
 #include "auth/crypto.h"
 #include "auth/user_store.h"
-#include "httplib.h"
+#include "wasm/httplib_wasm_shim.h"
 #include "server/app.h"
 #include "server/json.h"
 #include "server/routes.h"

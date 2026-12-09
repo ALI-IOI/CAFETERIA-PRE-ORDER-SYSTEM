@@ -88,13 +88,78 @@ TEST(smtp_command_line_has_no_shell_metacharacters_from_input) {
     cfg.host = "smtp.example.org";
     cfg.port = 465;
     cfg.sender = "cafeteria@uni.example";
-    std::string cmd = buildCurlCommandLine(cfg, "alice@uni.example", "C:\\tmp\\m.eml", "C:\\tmp\\m.cfg");
+    std::string cmd = buildCurlCommandLine(cfg, "alice@uni.example", "C:\\tmp\\m.eml");
     CHECK(cmd.find("\"smtps://smtp.example.org:465\"") != std::string::npos);
     CHECK(cmd.find("--mail-rcpt \"alice@uni.example\"") != std::string::npos);
     CHECK(cmd.find("--ssl-reqd") != std::string::npos);
-    CHECK(cmd.find("-K \"C:\\tmp\\m.cfg\"") != std::string::npos);  // password goes in a config file
+    CHECK(cmd.find(" -K -") != std::string::npos);  // the password is read from standard input
     CHECK(cmd.find("&") == std::string::npos);
     CHECK(cmd.find("|") == std::string::npos);
+}
+
+// The password reaches curl through its standard input: at no moment is it in a file.
+TEST(smtp_password_goes_to_curl_on_stdin_never_in_a_file) {
+    fs::path dir = fs::temp_directory_path() / "cafeteria_tests" / "smtp_stdin";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string outFile = (dir / "fake_curl_out.txt").string();
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", "test-only-smtp-pass");
+    _putenv_s("FAKE_CURL_OUT", outFile.c_str());
+#else
+    setenv("CAFE_SMTP_PASSWORD", "test-only-smtp-pass", 1);
+    setenv("FAKE_CURL_OUT", outFile.c_str(), 1);
+#endif
+    SmtpConfig cfg;
+    cfg.host = "smtp.example.org";
+    cfg.sender = "cafeteria@uni.example";
+    cfg.curlPath = FAKE_CURL;
+    {
+        SmtpCurlSender sender(cfg, (dir / "tmp").string());
+        CHECK(sender.send(note(NotifType::Ready, "alice@uni.example", "Ready", "Your food is ready.")));
+    }
+    std::string got = slurp(outFile);
+    CHECK(got.find("STDIN user = \"cafeteria@uni.example:test-only-smtp-pass\"") != std::string::npos);
+    CHECK(got.find("ARG --mail-rcpt\nARG alice@uni.example\n") != std::string::npos);
+    CHECK(got.find("ARG -K\nARG -\n") != std::string::npos);
+    CHECK(got.find("LEAK") == std::string::npos);
+    CHECK(fs::is_empty(dir / "tmp"));  // the message file is removed afterwards
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", "");
+#else
+    unsetenv("CAFE_SMTP_PASSWORD");
+#endif
+}
+
+// curl is started before its config is written, so a config bigger than a pipe's
+// buffer (4 KB by default on Windows) cannot leave the writer waiting for ever.
+TEST(smtp_config_longer_than_a_pipe_buffer_reaches_curl) {
+    fs::path dir = fs::temp_directory_path() / "cafeteria_tests" / "smtp_long";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string outFile = (dir / "fake_curl_out.txt").string();
+    std::string longPass(12000, 'p');
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", longPass.c_str());
+    _putenv_s("FAKE_CURL_OUT", outFile.c_str());
+#else
+    setenv("CAFE_SMTP_PASSWORD", longPass.c_str(), 1);
+    setenv("FAKE_CURL_OUT", outFile.c_str(), 1);
+#endif
+    SmtpConfig cfg;
+    cfg.host = "smtp.example.org";
+    cfg.sender = "cafeteria@uni.example";
+    cfg.curlPath = FAKE_CURL;
+    {
+        SmtpCurlSender sender(cfg, (dir / "tmp").string());
+        CHECK(sender.send(note(NotifType::Ready, "alice@uni.example", "Ready", "Your food is ready.")));
+    }
+    CHECK(slurp(outFile).find("STDIN user = \"cafeteria@uni.example:" + longPass + "\"") != std::string::npos);
+#ifdef _WIN32
+    _putenv_s("CAFE_SMTP_PASSWORD", "");
+#else
+    unsetenv("CAFE_SMTP_PASSWORD");
+#endif
 }
 
 TEST(smtp_config_with_placeholder_uses_outbox) {

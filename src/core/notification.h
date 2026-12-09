@@ -19,6 +19,9 @@ struct NotificationList {
     Notification* head;
     Notification* tail;
     int count;
+    NotificationList() = default;
+    NotificationList(const NotificationList&) = delete;  // owns its nodes: a copy would free them twice
+    NotificationList& operator=(const NotificationList&) = delete;
 };
 
 void nlInit(NotificationList& list);

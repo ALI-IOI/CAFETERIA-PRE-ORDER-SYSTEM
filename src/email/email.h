@@ -2,7 +2,9 @@
 //
 // OutboxSender writes each email to a file; it is used until a real SMTP
 // account is configured ([CONFIRM] in config/smtp.cfg) and by the tests.
-// SmtpCurlSender runs Windows' curl.exe (which is libcurl) without a shell.
+// SmtpCurlSender runs the curl program (which is libcurl) without a shell:
+// CreateProcess on Windows, posix_spawn elsewhere. The login reaches curl on its
+// standard input (-K -), never in a file.
 #pragma once
 #include "core/notification.h"
 #include <mutex>
@@ -13,7 +15,11 @@ struct SmtpConfig {
     int port = 465;        // 465 = SMTPS
     std::string sender;    // [CONFIRM] From address
     std::string username;  // defaults to sender
-    std::string curlPath = "curl.exe";
+#ifdef _WIN32
+    std::string curlPath = "curl.exe";  // ships with Windows 10 and later
+#else
+    std::string curlPath = "curl";      // looked up on PATH
+#endif
     // The password is never stored in a file: it is read from the
     // CAFE_SMTP_PASSWORD environment variable.
 };
@@ -59,5 +65,9 @@ EmailSender* makeSender(const SmtpConfig& cfg, const std::string& outboxDir);
 // Pure helpers (tested directly).
 // Fails if the recipient is not a valid email or the subject has CR/LF.
 bool buildSmtpMessage(const SmtpConfig& cfg, const Notification& n, std::string& out);
-std::string buildCurlCommandLine(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath,
-                                 const std::string& curlConfigPath);
+// curl's arguments, program first; the last two are "-K -" (config from stdin).
+const int CURL_ARGS = 16;
+void buildCurlArgs(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath,
+                   std::string (&args)[CURL_ARGS]);
+// The same arguments as one Windows command line (values in double quotes).
+std::string buildCurlCommandLine(const SmtpConfig& cfg, const std::string& to, const std::string& messagePath);

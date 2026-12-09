@@ -22,6 +22,11 @@ bool staffComputersLoad(StaffComputers& sc, const std::string& path, std::string
 // seen through an IPv6 socket) also matches "a.b.c.d".
 bool staffComputerAllowed(const StaffComputers& sc, const std::string& remoteAddr);
 
+// For --behind-https: there every request reaches the server from the proxy on
+// this computer, so the empty-list default would open the staff terminal to
+// everyone. False, with err saying what to do, while the list is empty.
+bool staffComputersReadyBehindProxy(const StaffComputers& sc, std::string& err);
+
 // True when any segment of the path is "staff" as Windows reads it: case is
 // ignored, '/' and '\' both separate segments, trailing dots and spaces are
 // dropped and a ':' starts a stream name ("/staff/login.html", "/STAFF/portal.html",

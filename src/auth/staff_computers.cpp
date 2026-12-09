@@ -88,6 +88,13 @@ bool staffComputerAllowed(const StaffComputers& sc, const std::string& remoteAdd
     return false;
 }
 
+bool staffComputersReadyBehindProxy(const StaffComputers& sc, std::string& err) {
+    if (sc.count > 0) return true;
+    err = "--behind-https needs config/staff_computers.txt to list the cafeteria's computers. Behind the proxy "
+          "every request comes from this computer, so an empty list would open the staff terminal to everyone.";
+    return false;
+}
+
 // One path segment as Windows reads a file or folder name: everything from the
 // first ':' on is a stream name ("staff::$INDEX_ALLOCATION" is the folder), and
 // trailing dots and spaces are ignored ("staff." and "staff " are "staff").

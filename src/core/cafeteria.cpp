@@ -378,16 +378,33 @@ static void rollover(Cafeteria& caf, int newDay) {
         Reservation* r = qDequeue(caf.reminders);
         if (r->status == ResStatus::Ready) qEnqueue(caf.reminders, r);
     }
+    // One pass, keeping the previous node, so each move is O(1): O(n) in all.
+    Reservation* prev = nullptr;
     Reservation* r = caf.reservations.head;
     while (r != nullptr) {
         Reservation* next = r->next;
         if (r->day < newDay && r->status != ResStatus::Ready) {
-            rlAppendNode(caf.archive, rlUnlink(caf.reservations, r->id));
+            rlAppendNode(caf.archive, rlUnlinkAfter(caf.reservations, prev));
+        } else {
+            prev = r;
         }
         r = next;
     }
     caf.currentDay = newDay;
     caf.nextToken = 1;  // tokens start again each day
+}
+
+int ordersAhead(const Cafeteria& caf, const Reservation* r) {
+    if (r == nullptr || r->status != ResStatus::Reserved || r->itemIndex < 0 || r->itemIndex >= MAX_MENU_ITEMS)
+        return -1;
+    const ResQueue& q = caf.cooking[r->itemIndex];
+    int ahead = 0;
+    for (int i = 0; i < q.count; i++) {
+        const Reservation* x = qAt(q, i);
+        if (x == r) return ahead;
+        if (x->status == ResStatus::Reserved) ahead++;
+    }
+    return -1;
 }
 
 void cafEnsureToday(Cafeteria& caf) {

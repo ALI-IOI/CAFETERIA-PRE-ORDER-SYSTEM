@@ -29,11 +29,16 @@ TEST(lock_absent_then_acquired_with_own_pid) {
 
 TEST(lock_held_by_live_other_process_refused) {
     std::string p = lockPath("b.lock");
-    writeText(p, "4\n");  // PID 4 = Windows System process: always alive
+#ifdef _WIN32
+    const std::string alive = "4";  // the Windows System process
+#else
+    const std::string alive = "1";  // init, owned by root: signalling it is refused, but it exists
+#endif
+    writeText(p, alive + "\n");
     CHECK_EQ(lockStatus(p), LockState::Live);
     std::string err;
     CHECK(!acquireLock(p, err));
-    CHECK(err.find("PID 4") != std::string::npos);
+    CHECK(err.find("PID " + alive) != std::string::npos);
     releaseLock(p);  // not ours: must stay
     CHECK(fileExists(p));
 }

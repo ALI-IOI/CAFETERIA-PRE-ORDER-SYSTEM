@@ -19,6 +19,9 @@ struct WaitQueue {
     int front;
     int rear;
     int count;
+    WaitQueue() = default;
+    WaitQueue(const WaitQueue&) = delete;  // owns `slots`: a copy would free them twice
+    WaitQueue& operator=(const WaitQueue&) = delete;
 };
 
 bool wqInit(WaitQueue& q, int capacity);  // false for capacity <= 0

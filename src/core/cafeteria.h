@@ -105,6 +105,11 @@ int userPortionsToday(const Cafeteria& caf, const std::string& user, int itemInd
 int listUserReservations(const Cafeteria& caf, const std::string& user,
                          Reservation** outArr, int cap);
 
+// Reservations still waiting in front of r in its dish's cooking queue (cancelled
+// entries not counted): "N orders ahead of you". -1 when r is not waiting there
+// (not Reserved, or a packaged item). O(queue length).
+int ordersAhead(const Cafeteria& caf, const Reservation* r);
+
 // True while now is before the given minute-of-day today.
 bool beforeMinuteOfDay(const Cafeteria& caf, int minuteOfDay);
 

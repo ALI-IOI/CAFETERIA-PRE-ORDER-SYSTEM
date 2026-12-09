@@ -94,3 +94,23 @@ TEST(status_names_match_proposal) {
     CHECK_EQ(std::string(statusName(ResStatus::Cancelled)), std::string("Cancelled"));
     CHECK_EQ(std::string(statusName(ResStatus::Expired)), std::string("Expired"));
 }
+
+// The day rollover walks the list once and unlinks as it goes (O(1) each).
+TEST(list_unlink_after_previous_node_keeps_head_tail_and_size) {
+    ReservationList list;
+    rlInit(list);
+    Reservation* a = rlAppend(list, "a@uni.example", 0, 1, 1000, DAY);
+    Reservation* b = rlAppend(list, "b@uni.example", 0, 1, 1001, DAY);
+    Reservation* c = rlAppend(list, "c@uni.example", 0, 1, 1002, DAY);
+    CHECK(rlUnlinkAfter(list, a) == b);  // middle
+    CHECK(a->next == c && b->next == nullptr);
+    CHECK(rlUnlinkAfter(list, a) == c);  // tail
+    CHECK(list.tail == a);
+    CHECK(rlUnlinkAfter(list, nullptr) == a);  // head
+    CHECK(list.head == nullptr && list.tail == nullptr);
+    CHECK_EQ(list.size, 0);
+    CHECK(rlUnlinkAfter(list, nullptr) == nullptr);  // empty
+    delete a;
+    delete b;
+    delete c;
+}

@@ -18,18 +18,26 @@ if(WIN32)
   add_link_options(-static)
 endif()
 
-set(SODIUM_DIR ${CMAKE_SOURCE_DIR}/third_party/libsodium/libsodium-win64)
 set(HTTPLIB_DIR ${CMAKE_SOURCE_DIR}/third_party/httplib)
+find_package(Threads REQUIRED)
 
 # ---- core library: data structures, rules, storage, auth, email --------------
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/ds/*.cpp src/core/*.cpp src/storage/*.cpp src/auth/*.cpp src/email/*.cpp)
 add_library(cafe_core STATIC ${CORE_SOURCES} src/version.cpp)
-target_include_directories(cafe_core PUBLIC src ${SODIUM_DIR}/include)
-target_compile_definitions(cafe_core PUBLIC SODIUM_STATIC)
-target_link_libraries(cafe_core PUBLIC ${SODIUM_DIR}/lib/libsodium.a)
+target_include_directories(cafe_core PUBLIC src)
+target_link_libraries(cafe_core PUBLIC Threads::Threads)
 if(WIN32)
-  target_link_libraries(cafe_core PUBLIC ws2_32 bcrypt crypt32)
+  # Windows: the prebuilt static libsodium shipped in third_party/.
+  set(SODIUM_DIR ${CMAKE_SOURCE_DIR}/third_party/libsodium/libsodium-win64)
+  target_include_directories(cafe_core PUBLIC ${SODIUM_DIR}/include)
+  target_compile_definitions(cafe_core PUBLIC SODIUM_STATIC)
+  target_link_libraries(cafe_core PUBLIC ${SODIUM_DIR}/lib/libsodium.a ws2_32 bcrypt crypt32)
+else()
+  # Linux / macOS: the system libsodium (e.g. apt install libsodium-dev pkg-config).
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+  target_link_libraries(cafe_core PUBLIC PkgConfig::SODIUM)
 endif()
 
 # ---- programs ----------------------------------------------------------------
@@ -53,6 +61,10 @@ enable_testing()
 file(GLOB UNIT_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
 add_executable(unit_tests ${UNIT_TEST_SOURCES})
 target_link_libraries(unit_tests PRIVATE cafe_core)
+# Stands in for curl in the SMTP test (tests/fake_curl/fake_curl.cpp).
+add_executable(fake_curl tests/fake_curl/fake_curl.cpp)
+add_dependencies(unit_tests fake_curl)
+target_compile_definitions(unit_tests PRIVATE FAKE_CURL="$<TARGET_FILE:fake_curl>")
 add_test(NAME unit_tests COMMAND unit_tests)
 
 add_test(NAME no_stl_guard
@@ -75,6 +87,7 @@ endif()
 
 add_executable(thread_exit_stress tests/stress/thread_exit_stress.cpp)
 target_include_directories(thread_exit_stress PRIVATE ${HTTPLIB_DIR})
+target_link_libraries(thread_exit_stress PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(thread_exit_stress PRIVATE ws2_32 crypt32)
 endif()
